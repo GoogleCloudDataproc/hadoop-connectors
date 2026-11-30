@@ -63,6 +63,17 @@ public class EventLoggingHttpRequestInitializer implements HttpRequestInitialize
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
   private final Gson gson = new Gson();
 
+  private static final String ENCRYPTION_KEY_HEADER = "x-goog-encryption-key";
+  private static final String ENCRYPTION_KEY_SHA256_HEADER = "x-goog-encryption-key-sha256";
+  private static final String COPY_SOURCE_ENCRYPTION_KEY_HEADER =
+      "x-goog-copy-source-encryption-key";
+  private static final String COPY_SOURCE_ENCRYPTION_KEY_SHA256_HEADER =
+      "x-goog-copy-source-encryption-key-sha256";
+  private static final String GOOG_API_KEY_HEADER = "x-goog-api-key";
+  private static final String API_KEY_HEADER = "x-api-key";
+  private static final String IAM_AUTHORIZATION_TOKEN_HEADER = "x-goog-iam-authorization-token";
+  private static final String GOOG_AUTHORIZATION_HEADER = "x-goog-authorization";
+
   private static final String UPLOAD_ID_RESPONSE_HEADER = "x-guploader-uploadid";
   private static final String UPLOAD_URL_RESPONSE_HEADER = "x-goog-upload-url";
   private static final String UPLOAD_CONTROL_URL_RESPONSE_HEADER = "x-goog-upload-control-url";
@@ -77,12 +88,25 @@ public class EventLoggingHttpRequestInitializer implements HttpRequestInitialize
           UPLOAD_CONTROL_URL_RESPONSE_HEADER);
 
   private static final ImmutableSet<String> REDACTED_REQUEST_HEADERS =
-      Stream.of(AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION)
+      Stream.of(
+              AUTHORIZATION,
+              COOKIE,
+              PROXY_AUTHORIZATION,
+              ENCRYPTION_KEY_HEADER,
+              ENCRYPTION_KEY_SHA256_HEADER,
+              COPY_SOURCE_ENCRYPTION_KEY_HEADER,
+              COPY_SOURCE_ENCRYPTION_KEY_SHA256_HEADER,
+              GOOG_API_KEY_HEADER,
+              API_KEY_HEADER,
+              IAM_AUTHORIZATION_TOKEN_HEADER,
+              GOOG_AUTHORIZATION_HEADER)
           .map(header -> header.toLowerCase(Locale.US))
           .collect(toImmutableSet());
 
   private static final ImmutableSet<String> REDACTED_RESPONSE_HEADERS =
-      ImmutableSet.of(SET_COOKIE.toLowerCase(Locale.US));
+      Stream.of(SET_COOKIE, ENCRYPTION_KEY_SHA256_HEADER)
+          .map(header -> header.toLowerCase(Locale.US))
+          .collect(toImmutableSet());
 
   // Response headers that carry URLs (redirect targets and upload session URLs). They are logged
   // with their query parameters redacted.
