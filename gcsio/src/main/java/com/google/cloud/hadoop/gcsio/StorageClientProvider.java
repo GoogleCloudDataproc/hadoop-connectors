@@ -26,6 +26,7 @@ import com.google.cloud.storage.GrpcStorageOptions;
 import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageOptions;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Equivalence;
 import com.google.common.base.Strings;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
@@ -41,10 +42,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 
 /**
- * Provides GCS SDK Storage object which is used to access the GCS. Also Caches the storage objects,
- * for downscoped token so they can be re-used.
+ * Provides GCS SDK Storage object which is used to access the GCS. Also caches the storage objects
+ * so they can be re-used by callers that pass equal options together with the same credentials
+ * object and the same downscoped access token function object.
  */
 public class StorageClientProvider {
   @VisibleForTesting
@@ -143,15 +146,21 @@ public class StorageClientProvider {
       GoogleCloudStorageOptions storageOptions,
       Function<List<AccessBoundary>, String> downscopedAccessTokenFn) {
     return StorageClientProviderCacheKey.builder()
-        .setCredentials(credentials)
+        .setCredentials(byIdentity(credentials))
         .setHttpHeaders(storageOptions.getHttpRequestHeaders())
         .setIsDirectPathPreferred(storageOptions.isDirectPathPreferred())
-        .setIsDownScopingEnabled(downscopedAccessTokenFn != null)
+        .setDownscopedAccessTokenFn(byIdentity(downscopedAccessTokenFn))
         .setIsTracingEnabled(storageOptions.isTraceLogEnabled())
         .setWriteChannelOptions(storageOptions.getWriteChannelOptions())
         .setProjectId(storageOptions.getProjectId())
         .setUniverseDomain(Strings.emptyToNull(storageOptions.getUniverseDomain()))
         .build();
+  }
+
+  /** Wraps {@code value} so that cache keys compare it by identity instead of {@code equals}. */
+  @Nullable
+  private static <T> Equivalence.Wrapper<T> byIdentity(@Nullable T value) {
+    return value == null ? null : Equivalence.identity().wrap(value);
   }
 
   /** Determines if the storage instance can be served from the cache. */

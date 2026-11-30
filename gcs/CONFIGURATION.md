@@ -555,7 +555,11 @@ better latency and increased bandwidth. Currently supported only for read/write 
    * `CHUNK_UPLOAD` uploads file in chunks, size of chunks are configurable via
      `fs.gs.outputstream.upload.chunk.size`
 
-* `fs.gs.storage.client.cache.enable` (default: `false`) enables gRPC storage client caching so FileSystem objects with similar configs can share the client.
+* `fs.gs.storage.client.cache.enable` (default: `false`) enables gRPC storage
+  client caching. A cached client is reused only when the client options are
+  equal and the same credentials object and the same downscoped access token
+  function object are used. FileSystem objects that create their own
+  credentials or access token provider do not share a client.
 
 
 ### Bidi configurations

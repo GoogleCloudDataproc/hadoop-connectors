@@ -19,6 +19,8 @@ package com.google.cloud.hadoop.gcsio;
 import static org.junit.Assert.*;
 
 import com.google.auth.Credentials;
+import com.google.auth.oauth2.AccessToken;
+import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.hadoop.util.AccessBoundary;
 import com.google.cloud.hadoop.util.AsyncWriteChannelOptions;
 import com.google.common.collect.ImmutableMap;
@@ -69,6 +71,28 @@ public class StorageClientProviderTest {
   /** Returns number of times a storage object in cache is referenced among different clients. */
   private int getReferences(StorageClientWrapper storage) {
     return storageClientProvider.storageClientToReferenceMap.getOrDefault(storage, 0);
+  }
+
+  private StorageClientWrapper getStorage(
+      Credentials credentials, Function<List<AccessBoundary>, String> downscopedAccessTokenFn)
+      throws IOException {
+    return storageClientProvider.getStorage(
+        credentials,
+        TEST_STORAGE_OPTIONS,
+        null,
+        null,
+        downscopedAccessTokenFn,
+        TEST_FEATURE_HEADER_GENERATOR);
+  }
+
+  /** Returns a new credentials object on every call. */
+  private static Credentials newCredentials(String token) {
+    return GoogleCredentials.create(new AccessToken(token, null));
+  }
+
+  /** Returns a new function object on every call. */
+  private static Function<List<AccessBoundary>, String> newDownscopedAccessTokenFunc(String token) {
+    return (accessBoundaries) -> token;
   }
 
   @BeforeClass
@@ -182,6 +206,49 @@ public class StorageClientProviderTest {
             TEST_FEATURE_HEADER_GENERATOR);
 
     assertNotEquals(storage1, storage2);
+    assertEquals(getReferences(storage1), 1);
+    assertEquals(getReferences(storage2), 1);
+  }
+
+  @Test
+  public void getStorage_differentDownscopedAccessTokenFunctions_returnsNewObject()
+      throws Exception {
+    StorageClientWrapper storage1 =
+        getStorage(TEST_CREDENTIALS, newDownscopedAccessTokenFunc("token-1"));
+    StorageClientWrapper storage2 =
+        getStorage(TEST_CREDENTIALS, newDownscopedAccessTokenFunc("token-2"));
+
+    assertNotEquals(storage1, storage2);
+    assertEquals(storageClientProvider.cache.size(), 2);
+    assertEquals(getReferences(storage1), 1);
+    assertEquals(getReferences(storage2), 1);
+  }
+
+  @Test
+  public void getStorage_sameCredentialsObject_returnsCachedStorageObject() throws Exception {
+    Credentials credentials = newCredentials("token");
+
+    StorageClientWrapper storage1 = getStorage(credentials, /* downscopedAccessTokenFn= */ null);
+    StorageClientWrapper storage2 = getStorage(credentials, /* downscopedAccessTokenFn= */ null);
+
+    assertEquals(storage1, storage2);
+    assertEquals(storageClientProvider.cache.size(), 1);
+    assertEquals(getReferences(storage1), 2);
+  }
+
+  @Test
+  public void getStorage_differentCredentialsObjects_returnsNewObject() throws Exception {
+    Credentials credentials1 = newCredentials("token");
+    Credentials credentials2 = newCredentials("token");
+    // Credentials are compared by identity, so equal objects still get their own storage object.
+    assertEquals(credentials1, credentials2);
+    assertNotSame(credentials1, credentials2);
+
+    StorageClientWrapper storage1 = getStorage(credentials1, /* downscopedAccessTokenFn= */ null);
+    StorageClientWrapper storage2 = getStorage(credentials2, /* downscopedAccessTokenFn= */ null);
+
+    assertNotEquals(storage1, storage2);
+    assertEquals(storageClientProvider.cache.size(), 2);
     assertEquals(getReferences(storage1), 1);
     assertEquals(getReferences(storage2), 1);
   }
