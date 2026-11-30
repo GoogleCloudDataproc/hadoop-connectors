@@ -74,6 +74,9 @@ public class EventLoggingHttpRequestInitializer implements HttpRequestInitialize
   private static final String IAM_AUTHORIZATION_TOKEN_HEADER = "x-goog-iam-authorization-token";
   private static final String GOOG_AUTHORIZATION_HEADER = "x-goog-authorization";
 
+  private static final String RESUMABLE_HEADER = "x-goog-resumable";
+  private static final String UPLOAD_PROTOCOL_HEADER = "x-goog-upload-protocol";
+  private static final String UPLOAD_COMMAND_HEADER = "x-goog-upload-command";
   private static final String UPLOAD_ID_RESPONSE_HEADER = "x-guploader-uploadid";
   private static final String UPLOAD_URL_RESPONSE_HEADER = "x-goog-upload-url";
   private static final String UPLOAD_CONTROL_URL_RESPONSE_HEADER = "x-goog-upload-control-url";
@@ -81,9 +84,9 @@ public class EventLoggingHttpRequestInitializer implements HttpRequestInitialize
   // Request or response headers that mark an HTTP exchange as part of a resumable upload.
   private static final ImmutableSet<String> UPLOAD_INDICATOR_HEADERS =
       ImmutableSet.of(
-          "x-goog-resumable",
-          "x-goog-upload-protocol",
-          "x-goog-upload-command",
+          RESUMABLE_HEADER,
+          UPLOAD_PROTOCOL_HEADER,
+          UPLOAD_COMMAND_HEADER,
           UPLOAD_URL_RESPONSE_HEADER,
           UPLOAD_CONTROL_URL_RESPONSE_HEADER);
 
