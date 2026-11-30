@@ -224,6 +224,19 @@ public class GoogleHadoopFileSystemConfiguration {
           "fs.gs.create.items.conflict.check.enable",
           GoogleCloudStorageFileSystemOptions.DEFAULT.isEnsureNoConflictingItems());
 
+  /**
+   * Configuration key for skipping item conflict checks during file and directory creation when the
+   * target path is for or under a committer staging directory ({@code _temporary}, {@code
+   * .staging}, {@code .spark-staging-*}, {@code .hive-staging*}) or is a {@code _SUCCESS} marker
+   * file. Effective only when {@link #GCS_CREATE_ITEMS_CONFLICT_CHECK_ENABLE} is {@code true}.
+   */
+  public static final HadoopConfigurationProperty<Boolean>
+      GCS_CREATE_ITEMS_CONFLICT_CHECK_STAGING_SKIP_ENABLE =
+          new HadoopConfigurationProperty<>(
+              "fs.gs.create.items.conflict.check.staging.skip.enable",
+              GoogleCloudStorageFileSystemOptions.DEFAULT
+                  .isSkipConflictCheckForStagingPathsEnabled());
+
   /** Configuration key for customizing glob search algorithm. */
   public static final HadoopConfigurationProperty<GlobAlgorithm> GCS_GLOB_ALGORITHM =
       new HadoopConfigurationProperty<>("fs.gs.glob.algorithm", GlobAlgorithm.CONCURRENT);
@@ -690,6 +703,8 @@ public class GoogleHadoopFileSystemConfiguration {
         .setCloudStorageOptions(getGcsOptionsBuilder(config).build())
         .setEnsureNoConflictingItems(
             GCS_CREATE_ITEMS_CONFLICT_CHECK_ENABLE.get(config, config::getBoolean))
+        .setSkipConflictCheckForStagingPathsEnabled(
+            GCS_CREATE_ITEMS_CONFLICT_CHECK_STAGING_SKIP_ENABLE.get(config, config::getBoolean))
         .setMarkerFilePattern(GCS_MARKER_FILE_PATTERN.get(config, config::get))
         .setPerformanceCacheEnabled(GCS_PERFORMANCE_CACHE_ENABLE.get(config, config::getBoolean))
         .setPerformanceCacheOptions(getPerformanceCachingOptions(config))

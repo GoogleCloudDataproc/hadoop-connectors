@@ -91,6 +91,15 @@
     Enables a check that ensures that conflicting directories do not exist when
     creating files and conflicting files do not exist when creating directories.
 
+*   `fs.gs.create.items.conflict.check.staging.skip.enable` (default: `false`)
+
+    When `true` (and `fs.gs.create.items.conflict.check.enable` is `true`),
+    skips item conflict checks during file and directory creation for or under
+    committer staging directories (`_temporary`, `.staging`, `.spark-staging-*`,
+    `.hive-staging*`) and for `_SUCCESS` marker file creation. Target-object
+    `overwrite=false` checks remain enforced; pre-existing file/directory
+    collisions along skipped paths are not checked.
+
 *   `fs.gs.glob.algorithm` (default: `CONCURRENT`)
 
     Glob search algorithm to use in Hadoop

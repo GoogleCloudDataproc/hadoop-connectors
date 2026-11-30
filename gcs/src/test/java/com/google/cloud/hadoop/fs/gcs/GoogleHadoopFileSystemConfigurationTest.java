@@ -67,6 +67,7 @@ public class GoogleHadoopFileSystemConfigurationTest {
           put("fs.gs.cloud.logging.enable", false);
           put("fs.gs.copy.with.rewrite.enable", true);
           put("fs.gs.create.items.conflict.check.enable", true);
+          put("fs.gs.create.items.conflict.check.staging.skip.enable", false);
           put("fs.gs.delegation.token.binding", null);
           put("fs.gs.encryption.algorithm", null);
           put("fs.gs.encryption.key", null);
@@ -577,5 +578,22 @@ public class GoogleHadoopFileSystemConfigurationTest {
         GoogleHadoopFileSystemConfiguration.getGcsOptionsBuilder(config).build();
 
     assertThat(options.isComposeDeleteSourceEnabled()).isTrue();
+  }
+
+  @Test
+  public void createItemsConflictCheckStagingSkipProperties() {
+    Configuration config = new Configuration();
+    assertThat(
+            GoogleHadoopFileSystemConfiguration.getGcsFsOptionsBuilder(config)
+                .build()
+                .isSkipConflictCheckForStagingPathsEnabled())
+        .isFalse();
+
+    config.setBoolean("fs.gs.create.items.conflict.check.staging.skip.enable", true);
+    assertThat(
+            GoogleHadoopFileSystemConfiguration.getGcsFsOptionsBuilder(config)
+                .build()
+                .isSkipConflictCheckForStagingPathsEnabled())
+        .isTrue();
   }
 }
