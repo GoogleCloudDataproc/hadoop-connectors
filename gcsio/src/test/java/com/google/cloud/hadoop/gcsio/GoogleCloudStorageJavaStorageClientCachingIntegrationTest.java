@@ -17,15 +17,18 @@
 package com.google.cloud.hadoop.gcsio;
 
 import static com.google.cloud.hadoop.gcsio.integration.GoogleCloudStorageTestHelper.getStandardOptionBuilder;
+import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 
 import com.google.cloud.hadoop.util.AccessBoundary;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import javax.annotation.Nullable;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -36,6 +39,16 @@ public class GoogleCloudStorageJavaStorageClientCachingIntegrationTest {
 
   private static final Function<List<AccessBoundary>, String> TEST_DOWNSCOPED_ACCESS_TOKEN_FUNC =
       ignore -> "testDownscopedAccessToken";
+
+  private final List<GoogleCloudStorageClientImpl> createdClients = new ArrayList<>();
+
+  @After
+  public void tearDown() {
+    // Close the clients so that cached storage clients do not outlive the test.
+    for (GoogleCloudStorageClientImpl client : createdClients) {
+      client.close();
+    }
+  }
 
   @Test
   public void reusesCachedStorageClient_cacheEnabled() throws IOException {
@@ -58,6 +71,16 @@ public class GoogleCloudStorageJavaStorageClientCachingIntegrationTest {
   }
 
   @Test
+  public void createsNewClient_cacheEnabled_differentDownscopedAccessTokenFn() throws IOException {
+    GoogleCloudStorageClientImpl gcs1 =
+        createGcsClient(null, true, newDownscopedAccessTokenFunc("testDownscopedAccessToken"));
+    GoogleCloudStorageClientImpl gcs2 =
+        createGcsClient(null, true, newDownscopedAccessTokenFunc("testDownscopedAccessToken"));
+
+    assertThat(gcs1.storageWrapper).isNotSameInstanceAs(gcs2.storageWrapper);
+  }
+
+  @Test
   public void createsNewClient_cacheDisabled() throws IOException {
     GoogleCloudStorageClientImpl test_gcs1 = createGcsClient(null, false);
     GoogleCloudStorageClientImpl test_gcs2 = createGcsClient(null, false);
@@ -65,17 +88,33 @@ public class GoogleCloudStorageJavaStorageClientCachingIntegrationTest {
     assertNotEquals(test_gcs1.storageWrapper, test_gcs2.storageWrapper);
   }
 
+  /** Returns a new function object on every call. */
+  private static Function<List<AccessBoundary>, String> newDownscopedAccessTokenFunc(String token) {
+    return ignore -> token;
+  }
+
   private GoogleCloudStorageClientImpl createGcsClient(
       @Nullable GoogleCloudStorageOptions.Builder optionsBuilder, boolean enableCache)
+      throws IOException {
+    return createGcsClient(optionsBuilder, enableCache, TEST_DOWNSCOPED_ACCESS_TOKEN_FUNC);
+  }
+
+  private GoogleCloudStorageClientImpl createGcsClient(
+      @Nullable GoogleCloudStorageOptions.Builder optionsBuilder,
+      boolean enableCache,
+      Function<List<AccessBoundary>, String> downscopedAccessTokenFn)
       throws IOException {
     if (optionsBuilder == null) {
       optionsBuilder = getStandardOptionBuilder();
     }
     optionsBuilder.setStorageClientCachingEnabled(enableCache);
-    return GoogleCloudStorageClientImpl.builder()
-        .setOptions(optionsBuilder.build())
-        .setCredentials(null)
-        .setDownscopedAccessTokenFn(TEST_DOWNSCOPED_ACCESS_TOKEN_FUNC)
-        .build();
+    GoogleCloudStorageClientImpl client =
+        GoogleCloudStorageClientImpl.builder()
+            .setOptions(optionsBuilder.build())
+            .setCredentials(null)
+            .setDownscopedAccessTokenFn(downscopedAccessTokenFn)
+            .build();
+    createdClients.add(client);
+    return client;
   }
 }

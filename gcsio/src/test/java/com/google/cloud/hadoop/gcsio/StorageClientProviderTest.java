@@ -24,6 +24,7 @@ import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.hadoop.util.AccessBoundary;
 import com.google.cloud.hadoop.util.AsyncWriteChannelOptions;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.util.List;
@@ -35,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -115,6 +117,15 @@ public class StorageClientProviderTest {
   @Before
   public void setUp() {
     storageClientProvider = new StorageClientProvider();
+  }
+
+  @After
+  public void tearDown() throws Exception {
+    // Close the storage objects that are still cached so that they do not outlive the test.
+    for (StorageClientWrapper storage :
+        ImmutableList.copyOf(storageClientProvider.cache.asMap().values())) {
+      storage.getStorage().close();
+    }
   }
 
   @Test
@@ -255,6 +266,38 @@ public class StorageClientProviderTest {
   }
 
   @Test
+  public void
+      getStorage_sameDownscopedAccessTokenFunction_differentCredentialsObjects_returnsNewObject()
+          throws Exception {
+    Function<List<AccessBoundary>, String> downscopedAccessTokenFn =
+        newDownscopedAccessTokenFunc("token");
+
+    StorageClientWrapper storage1 = getStorage(newCredentials("token"), downscopedAccessTokenFn);
+    StorageClientWrapper storage2 = getStorage(newCredentials("token"), downscopedAccessTokenFn);
+
+    assertThat(storage1).isNotSameInstanceAs(storage2);
+    assertThat(storageClientProvider.cache.size()).isEqualTo(2);
+  }
+
+  @Test
+  public void
+      getStorage_sameCredentialsObject_differentDownscopedAccessTokenFunctions_returnsNewObject()
+          throws Exception {
+    Credentials credentials = newCredentials("token");
+
+    StorageClientWrapper storage1 =
+        getStorage(credentials, newDownscopedAccessTokenFunc("token-1"));
+    StorageClientWrapper storage2 =
+        getStorage(credentials, newDownscopedAccessTokenFunc("token-2"));
+    StorageClientWrapper storage3 = getStorage(credentials, /* downscopedAccessTokenFn= */ null);
+
+    assertThat(storage1).isNotSameInstanceAs(storage2);
+    assertThat(storage1).isNotSameInstanceAs(storage3);
+    assertThat(storage2).isNotSameInstanceAs(storage3);
+    assertThat(storageClientProvider.cache.size()).isEqualTo(3);
+  }
+
+  @Test
   public void close_nonZeroReference_doesNotCloseObject() throws Exception {
     StorageClientWrapper storage1 =
         storageClientProvider.getStorage(
@@ -304,6 +347,32 @@ public class StorageClientProviderTest {
     assertEquals(storageClientProvider.cache.size(), 0);
     assertEquals(getReferences(storage1), 0);
     assertFalse(storageClientProvider.storageClientToReferenceMap.containsKey(storage1));
+  }
+
+  @Test
+  public void close_equalCredentialsObjects_closesOnlyOwnStorageObject() throws Exception {
+    Credentials credentials1 = newCredentials("token");
+    Credentials credentials2 = newCredentials("token");
+    assertThat(credentials1).isEqualTo(credentials2);
+    StorageClientWrapper storage1 = getStorage(credentials1, /* downscopedAccessTokenFn= */ null);
+    StorageClientWrapper storage2 = getStorage(credentials2, /* downscopedAccessTokenFn= */ null);
+
+    storageClientProvider.close(storage1);
+
+    // Only the storage object of the first credentials is removed from the cache.
+    assertThat(storageClientProvider.cache.size()).isEqualTo(1);
+    assertThat(storageClientProvider.storageClientToReferenceMap).doesNotContainKey(storage1);
+    assertThat(
+            storageClientProvider.cache.getIfPresent(
+                storageClientProvider.computeCacheKey(
+                    credentials1, TEST_STORAGE_OPTIONS, /* downscopedAccessTokenFn= */ null)))
+        .isNull();
+    assertThat(
+            storageClientProvider.cache.getIfPresent(
+                storageClientProvider.computeCacheKey(
+                    credentials2, TEST_STORAGE_OPTIONS, /* downscopedAccessTokenFn= */ null)))
+        .isSameInstanceAs(storage2);
+    assertThat(getReferences(storage2)).isEqualTo(1);
   }
 
   @Test

@@ -18,12 +18,8 @@ package com.google.cloud.hadoop.gcsio;
 
 import com.google.auth.Credentials;
 import com.google.auto.value.AutoValue;
-import com.google.cloud.hadoop.util.AccessBoundary;
 import com.google.cloud.hadoop.util.AsyncWriteChannelOptions;
-import com.google.common.base.Equivalence;
 import com.google.common.collect.ImmutableMap;
-import java.util.List;
-import java.util.function.Function;
 import javax.annotation.Nullable;
 
 @AutoValue
@@ -36,21 +32,12 @@ public abstract class StorageClientProviderCacheKey {
   /** Whether tracing is requested. */
   public abstract boolean getIsTracingEnabled();
 
-  /**
-   * Credentials to use for the GCS client, otherwise null. Compared by identity, so a client is
-   * shared only by callers that pass the same credentials object.
-   */
+  /** Credentials to use for the GCS client, otherwise null. */
   @Nullable
-  public abstract Equivalence.Wrapper<Credentials> getCredentials();
+  public abstract Credentials getCredentials();
 
-  /**
-   * Function that provides downscoped tokens for authenticating with the GCS backend, or null if
-   * downscoped tokens are not used. Compared by identity, so a client is shared only by callers
-   * that pass the same function object.
-   */
-  @Nullable
-  public abstract Equivalence.Wrapper<Function<List<AccessBoundary>, String>>
-      getDownscopedAccessTokenFn();
+  /** Whether downscoped tokens are used for authenticating with the GCS backend. */
+  public abstract boolean getIsDownScopingEnabled();
 
   @Nullable
   public abstract ImmutableMap<String, String> getHttpHeaders();
@@ -73,10 +60,9 @@ public abstract class StorageClientProviderCacheKey {
   public abstract static class Builder {
     public abstract Builder setIsTracingEnabled(boolean value);
 
-    public abstract Builder setCredentials(@Nullable Equivalence.Wrapper<Credentials> value);
+    public abstract Builder setCredentials(Credentials value);
 
-    public abstract Builder setDownscopedAccessTokenFn(
-        @Nullable Equivalence.Wrapper<Function<List<AccessBoundary>, String>> value);
+    public abstract Builder setIsDownScopingEnabled(boolean value);
 
     public abstract Builder setHttpHeaders(ImmutableMap<String, String> value);
 

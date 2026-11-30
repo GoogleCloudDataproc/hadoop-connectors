@@ -26,7 +26,6 @@ import com.google.cloud.storage.GrpcStorageOptions;
 import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageOptions;
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Equivalence;
 import com.google.common.base.Strings;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
@@ -38,6 +37,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Function;
@@ -47,11 +47,12 @@ import javax.annotation.Nullable;
 /**
  * Provides GCS SDK Storage object which is used to access the GCS. Also caches the storage objects
  * so they can be re-used by callers that pass equal options together with the same credentials
- * object and the same downscoped access token function object.
+ * object and the same downscoped access token function object. A cached storage object is kept
+ * until every caller that got it has closed it.
  */
 public class StorageClientProvider {
   @VisibleForTesting
-  final Cache<StorageClientProviderCacheKey, StorageClientWrapper> cache =
+  final Cache<CacheKey, StorageClientWrapper> cache =
       CacheBuilder.newBuilder().recordStats().build();
 
   /**
@@ -62,8 +63,7 @@ public class StorageClientProvider {
   final Map<StorageClientWrapper, Integer> storageClientToReferenceMap = new ConcurrentHashMap<>();
 
   /** Reverse map for storage reference to cache keys. */
-  final Map<StorageClientWrapper, StorageClientProviderCacheKey> storageToCacheKeyMap =
-      new ConcurrentHashMap<>();
+  final Map<StorageClientWrapper, CacheKey> storageToCacheKeyMap = new ConcurrentHashMap<>();
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
@@ -87,8 +87,7 @@ public class StorageClientProvider {
               featureHeaderGenerator),
           this);
     }
-    StorageClientProviderCacheKey key =
-        computeCacheKey(credentials, storageOptions, downscopedAccessTokenFn);
+    CacheKey key = computeCacheKey(credentials, storageOptions, downscopedAccessTokenFn);
     StorageClientWrapper storage = cache.getIfPresent(key);
     if (storage == null) {
       storage =
@@ -132,7 +131,7 @@ public class StorageClientProvider {
     storageClientToReferenceMap.put(storage, storageClientToReferenceMap.get(storage) - 1);
     if (storageClientToReferenceMap.get(storage) == 0) {
       logger.atInfo().log("close() called on storage object inside cache.");
-      StorageClientProviderCacheKey key = storageToCacheKeyMap.get(storage);
+      CacheKey key = storageToCacheKeyMap.get(storage);
       cache.invalidate(key);
       storageToCacheKeyMap.remove(storage);
       storageClientToReferenceMap.remove(storage);
@@ -141,26 +140,65 @@ public class StorageClientProvider {
   }
 
   @VisibleForTesting
-  StorageClientProviderCacheKey computeCacheKey(
+  CacheKey computeCacheKey(
       Credentials credentials,
       GoogleCloudStorageOptions storageOptions,
       Function<List<AccessBoundary>, String> downscopedAccessTokenFn) {
-    return StorageClientProviderCacheKey.builder()
-        .setCredentials(byIdentity(credentials))
-        .setHttpHeaders(storageOptions.getHttpRequestHeaders())
-        .setIsDirectPathPreferred(storageOptions.isDirectPathPreferred())
-        .setDownscopedAccessTokenFn(byIdentity(downscopedAccessTokenFn))
-        .setIsTracingEnabled(storageOptions.isTraceLogEnabled())
-        .setWriteChannelOptions(storageOptions.getWriteChannelOptions())
-        .setProjectId(storageOptions.getProjectId())
-        .setUniverseDomain(Strings.emptyToNull(storageOptions.getUniverseDomain()))
-        .build();
+    StorageClientProviderCacheKey optionsKey =
+        StorageClientProviderCacheKey.builder()
+            .setCredentials(credentials)
+            .setHttpHeaders(storageOptions.getHttpRequestHeaders())
+            .setIsDirectPathPreferred(storageOptions.isDirectPathPreferred())
+            .setIsDownScopingEnabled(downscopedAccessTokenFn != null)
+            .setIsTracingEnabled(storageOptions.isTraceLogEnabled())
+            .setWriteChannelOptions(storageOptions.getWriteChannelOptions())
+            .setProjectId(storageOptions.getProjectId())
+            .setUniverseDomain(Strings.emptyToNull(storageOptions.getUniverseDomain()))
+            .build();
+    return new CacheKey(optionsKey, credentials, downscopedAccessTokenFn);
   }
 
-  /** Wraps {@code value} so that cache keys compare it by identity instead of {@code equals}. */
-  @Nullable
-  private static <T> Equivalence.Wrapper<T> byIdentity(@Nullable T value) {
-    return value == null ? null : Equivalence.identity().wrap(value);
+  /**
+   * Key of the storage object cache. Two keys are equal only when their options are equal and they
+   * hold the same credentials object and the same downscoped access token function object.
+   */
+  @VisibleForTesting
+  static final class CacheKey {
+    private final StorageClientProviderCacheKey optionsKey;
+    @Nullable private final Credentials credentials;
+    @Nullable private final Function<List<AccessBoundary>, String> downscopedAccessTokenFn;
+
+    private CacheKey(
+        StorageClientProviderCacheKey optionsKey,
+        @Nullable Credentials credentials,
+        @Nullable Function<List<AccessBoundary>, String> downscopedAccessTokenFn) {
+      this.optionsKey = optionsKey;
+      this.credentials = credentials;
+      this.downscopedAccessTokenFn = downscopedAccessTokenFn;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      if (this == obj) {
+        return true;
+      }
+      if (!(obj instanceof CacheKey)) {
+        return false;
+      }
+      CacheKey other = (CacheKey) obj;
+      // The credentials and the function are compared by identity on purpose.
+      return credentials == other.credentials
+          && downscopedAccessTokenFn == other.downscopedAccessTokenFn
+          && optionsKey.equals(other.optionsKey);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(
+          optionsKey,
+          System.identityHashCode(credentials),
+          System.identityHashCode(downscopedAccessTokenFn));
+    }
   }
 
   /** Determines if the storage instance can be served from the cache. */

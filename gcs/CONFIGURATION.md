@@ -556,10 +556,12 @@ better latency and increased bandwidth. Currently supported only for read/write 
      `fs.gs.outputstream.upload.chunk.size`
 
 * `fs.gs.storage.client.cache.enable` (default: `false`) enables gRPC storage
-  client caching. A cached client is reused only when the client options are
-  equal and the same credentials object and the same downscoped access token
-  function object are used. FileSystem objects that create their own
-  credentials or access token provider do not share a client.
+  client caching. A cached client is reused only when the client options that
+  are part of the cache key are equal and the same credentials object and the
+  same downscoped access token function object are used. FileSystem objects
+  that create their own credentials or access token provider do not share a
+  client. A cached client is kept until every FileSystem object that uses it
+  is closed, so close FileSystem objects that are no longer needed.
 
 
 ### Bidi configurations
