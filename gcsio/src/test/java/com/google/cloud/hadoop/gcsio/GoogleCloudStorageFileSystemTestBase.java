@@ -33,9 +33,11 @@ import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.channels.WritableByteChannel;
+import java.nio.file.FileAlreadyExistsException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.junit.Before;
@@ -906,6 +908,414 @@ public abstract class GoogleCloudStorageFileSystemTestBase
       } finally {
         localGcsFs.close();
       }
+    }
+  }
+
+  private static final class CountingGoogleCloudStorage extends ForwardingGoogleCloudStorage {
+    private final AtomicInteger getItemInfosCalls = new AtomicInteger();
+    private final AtomicInteger listObjectInfoCalls = new AtomicInteger();
+
+    CountingGoogleCloudStorage(GoogleCloudStorage delegate) {
+      super(delegate);
+    }
+
+    void resetCounts() {
+      getItemInfosCalls.set(0);
+      listObjectInfoCalls.set(0);
+    }
+
+    int getItemInfosCallCount() {
+      return getItemInfosCalls.get();
+    }
+
+    int listObjectInfoCallCount() {
+      return listObjectInfoCalls.get();
+    }
+
+    @Override
+    public List<GoogleCloudStorageItemInfo> getItemInfos(List<StorageResourceId> resourceIds)
+        throws IOException {
+      getItemInfosCalls.incrementAndGet();
+      return super.getItemInfos(resourceIds);
+    }
+
+    @Override
+    public List<GoogleCloudStorageItemInfo> listObjectInfo(
+        String bucketName, String objectNamePrefix, ListObjectOptions listOptions)
+        throws IOException {
+      listObjectInfoCalls.incrementAndGet();
+      return super.listObjectInfo(bucketName, objectNamePrefix, listOptions);
+    }
+  }
+
+  @Test
+  public void testIsStagingOrSuccessPath_boundariesAndCasing() {
+    assertThat(GoogleCloudStorageFileSystemImpl.isStagingOrSuccessPath(StorageResourceId.ROOT))
+        .isFalse();
+    assertThat(GoogleCloudStorageFileSystemImpl.isStagingOrSuccessPath(new StorageResourceId("b")))
+        .isFalse();
+
+    for (String matching :
+        new String[] {
+          "_temporary/part-0",
+          "tbl/_temporary/0/part-0",
+          "tbl/_temporary/",
+          ".staging/part-0",
+          "tbl/.staging/",
+          ".spark-staging-1/part-0",
+          ".spark-staging-/part-0",
+          "tbl/.spark-staging-123/p=1/part-0",
+          ".hive-staging/part-0",
+          ".hive-staging_hive_1/part-0",
+          "tbl/.hive-staging_hive_1/part-0",
+          "_SUCCESS",
+          "tbl/_SUCCESS",
+        }) {
+      assertThat(
+              GoogleCloudStorageFileSystemImpl.isStagingOrSuccessPath(
+                  new StorageResourceId("b", matching)))
+          .isTrue();
+    }
+
+    for (String nonMatching :
+        new String[] {
+          "_temporary",
+          "tbl/_temporary",
+          ".staging",
+          "tbl/.staging",
+          ".spark-staging/part-0",
+          ".spark-staging_1/part-0",
+          "tbl/.spark-staging-9",
+          "tbl/.hive-staging_9",
+          "_TEMPORARY/part-0",
+          ".STAGING/part-0",
+          ".SPARK-STAGING-1/part-0",
+          ".HIVE-STAGING_1/part-0",
+          "tbl/_success",
+          "tbl/my_SUCCESS",
+          "tbl/_SUCCESS_2",
+          "_SUCCESS/",
+          "tbl/_SUCCESS/",
+          "tbl/_SUCCESS/part-0",
+          "_delta_log/00000.json",
+          "tbl/p=_temporary/part-0",
+        }) {
+      assertThat(
+              GoogleCloudStorageFileSystemImpl.isStagingOrSuccessPath(
+                  new StorageResourceId("b", nonMatching)))
+          .isFalse();
+    }
+  }
+
+  @Test
+  public void testSkipConflictCheckForStagingPaths_disabledByDefault() throws Exception {
+    GoogleCloudStorageOptions gcsOptions = getInMemoryGoogleCloudStorageOptions();
+    CountingGoogleCloudStorage countingGcs =
+        new CountingGoogleCloudStorage(new InMemoryGoogleCloudStorage(gcsOptions));
+    String bucket = "staging-conflict-default-bucket";
+    countingGcs.createBucket(bucket);
+    for (String obj :
+        new String[] {
+          "tbl",
+          "clean/_temporary/0/part-0/",
+          "clean/.staging/part-0/",
+          "clean/.spark-staging-123/p=1/part-0/",
+          "clean/.hive-staging_hive_1/part-0/",
+          "clean/_SUCCESS/",
+        }) {
+      countingGcs.createEmptyObject(new StorageResourceId(bucket, obj));
+    }
+
+    GoogleCloudStorageFileSystemImpl defaultFs =
+        new GoogleCloudStorageFileSystemImpl(
+            countingGcs,
+            GoogleCloudStorageFileSystemOptions.builder()
+                .setCloudStorageOptions(gcsOptions)
+                .build());
+    try {
+      assertThat(defaultFs.getOptions().isSkipConflictCheckForStagingPathsEnabled()).isFalse();
+      for (String sameNameDirPath :
+          new String[] {
+            "clean/_temporary/0/part-0",
+            "clean/.staging/part-0",
+            "clean/.spark-staging-123/p=1/part-0",
+            "clean/.hive-staging_hive_1/part-0",
+            "clean/_SUCCESS",
+          }) {
+        FileAlreadyExistsException e =
+            assertThrows(
+                FileAlreadyExistsException.class,
+                () -> defaultFs.create(new URI("gs://" + bucket + "/" + sameNameDirPath)).close());
+        assertThat(e).hasMessageThat().contains("A directory with that name exists");
+      }
+      FileAlreadyExistsException ancestorErr =
+          assertThrows(
+              FileAlreadyExistsException.class,
+              () ->
+                  defaultFs.create(new URI("gs://" + bucket + "/tbl/_temporary/0/part-0")).close());
+      assertThat(ancestorErr)
+          .hasMessageThat()
+          .contains("Cannot create directories because of existing file: gs://" + bucket + "/tbl");
+      FileAlreadyExistsException mkdirsErr =
+          assertThrows(
+              FileAlreadyExistsException.class,
+              () -> defaultFs.mkdirs(new URI("gs://" + bucket + "/tbl/_temporary/nested")));
+      assertThat(mkdirsErr)
+          .hasMessageThat()
+          .contains("Cannot create directories because of existing file: gs://" + bucket + "/tbl");
+    } finally {
+      defaultFs.close();
+    }
+  }
+
+  @Test
+  public void testSkipConflictCheckForStagingPaths_skipsStagingAndSuccessChecks() throws Exception {
+    GoogleCloudStorageOptions gcsOptions = getInMemoryGoogleCloudStorageOptions();
+    CountingGoogleCloudStorage countingGcs =
+        new CountingGoogleCloudStorage(new InMemoryGoogleCloudStorage(gcsOptions));
+    String bucket = "staging-conflict-skip-bucket";
+    countingGcs.createBucket(bucket);
+    for (String obj :
+        new String[] {
+          "tbl",
+          "_temporary/part-0/",
+          "tbl/_temporary/0/part-0/",
+          ".staging/part-0/",
+          "tbl/.spark-staging-123/p=1/part-0/",
+          "tbl/.hive-staging_hive_1/part-0/",
+          "tbl/_SUCCESS/",
+          "_SUCCESS/",
+        }) {
+      countingGcs.createEmptyObject(new StorageResourceId(bucket, obj));
+    }
+
+    GoogleCloudStorageFileSystemImpl skipFs =
+        new GoogleCloudStorageFileSystemImpl(
+            countingGcs,
+            GoogleCloudStorageFileSystemOptions.builder()
+                .setCloudStorageOptions(gcsOptions)
+                .setSkipConflictCheckForStagingPathsEnabled(true)
+                .build());
+    try {
+      for (String path :
+          new String[] {
+            "_temporary/part-0",
+            "tbl/_temporary/0/part-0",
+            ".staging/part-0",
+            "tbl/.spark-staging-123/p=1/part-0",
+            "tbl/.hive-staging_hive_1/part-0",
+            "tbl/_SUCCESS",
+            "_SUCCESS",
+          }) {
+        countingGcs.resetCounts();
+        URI uri = new URI("gs://" + bucket + "/" + path);
+        try (WritableByteChannel ch =
+            skipFs.create(
+                uri,
+                CreateFileOptions.builder()
+                    .setWriteMode(CreateFileOptions.WriteMode.CREATE_NEW)
+                    .build())) {
+          ch.write(ByteBuffer.wrap(("ok:" + path).getBytes(UTF_8)));
+        }
+        assertThat(countingGcs.getItemInfosCallCount()).isEqualTo(0);
+        assertThat(countingGcs.listObjectInfoCallCount()).isEqualTo(0);
+        assertThat(readObject(countingGcs, bucket, path)).isEqualTo("ok:" + path);
+      }
+
+      // CREATE_NEW still fails on the existing target object itself with 0 conflict-check calls.
+      countingGcs.resetCounts();
+      FileAlreadyExistsException existingErr =
+          assertThrows(
+              FileAlreadyExistsException.class,
+              () ->
+                  skipFs
+                      .create(
+                          new URI("gs://" + bucket + "/tbl/_temporary/0/part-0"),
+                          CreateFileOptions.builder()
+                              .setWriteMode(CreateFileOptions.WriteMode.CREATE_NEW)
+                              .build())
+                      .close());
+      assertThat(existingErr).hasMessageThat().contains("tbl/_temporary/0/part-0");
+      assertThat(countingGcs.getItemInfosCallCount()).isEqualTo(0);
+      assertThat(countingGcs.listObjectInfoCallCount()).isEqualTo(0);
+
+      // WriteMode.OVERWRITE (Hadoop default) also skips conflict checks on staging & _SUCCESS.
+      for (String overwritePath :
+          new String[] {"tbl/_temporary/0/part-0", "tbl/_temporary/0/part-new", "tbl/_SUCCESS"}) {
+        countingGcs.resetCounts();
+        try (WritableByteChannel ch =
+            skipFs.create(
+                new URI("gs://" + bucket + "/" + overwritePath),
+                CreateFileOptions.builder()
+                    .setWriteMode(CreateFileOptions.WriteMode.OVERWRITE)
+                    .build())) {
+          ch.write(ByteBuffer.wrap(("overwritten:" + overwritePath).getBytes(UTF_8)));
+        }
+        assertThat(countingGcs.getItemInfosCallCount()).isEqualTo(0);
+        assertThat(countingGcs.listObjectInfoCallCount()).isEqualTo(0);
+        assertThat(readObject(countingGcs, bucket, overwritePath))
+            .isEqualTo("overwritten:" + overwritePath);
+      }
+
+      // mkdirs for or under staging directories skips ancestor file conflict checks.
+      for (String stagingDir :
+          new String[] {
+            "tbl/_temporary",
+            "tbl/_temporary/",
+            "tbl/_temporary/sub",
+            "tbl/.staging",
+            "tbl/.staging/sub",
+            "tbl/.spark-staging-123",
+            "tbl/.spark-staging-123/sub",
+            "tbl/.hive-staging_hive_1",
+            "tbl/.hive-staging_hive_1/sub",
+          }) {
+        countingGcs.resetCounts();
+        skipFs.mkdirs(new URI("gs://" + bucket + "/" + stagingDir));
+        assertThat(countingGcs.getItemInfosCallCount()).isEqualTo(0);
+        assertThat(countingGcs.listObjectInfoCallCount()).isEqualTo(0);
+        String expectedMarker = stagingDir.endsWith("/") ? stagingDir : stagingDir + "/";
+        assertThat(countingGcs.getItemInfo(new StorageResourceId(bucket, expectedMarker)).exists())
+            .isTrue();
+      }
+
+      // Clean non-staging paths still run conflict checks (1 ancestor GET batch + 1 LIST).
+      countingGcs.resetCounts();
+      try (WritableByteChannel ch =
+          skipFs.create(new URI("gs://" + bucket + "/clean/data.parquet"))) {
+        ch.write(ByteBuffer.wrap("data".getBytes(UTF_8)));
+      }
+      assertThat(countingGcs.getItemInfosCallCount()).isEqualTo(1);
+      assertThat(countingGcs.listObjectInfoCallCount()).isEqualTo(1);
+      assertThat(readObject(countingGcs, bucket, "clean/data.parquet")).isEqualTo("data");
+
+      countingGcs.resetCounts();
+      skipFs.mkdirs(new URI("gs://" + bucket + "/clean/sub"));
+      assertThat(countingGcs.getItemInfosCallCount()).isEqualTo(1);
+      assertThat(countingGcs.getItemInfo(new StorageResourceId(bucket, "clean/sub/")).exists())
+          .isTrue();
+    } finally {
+      skipFs.close();
+    }
+  }
+
+  @Test
+  public void testSkipConflictCheckForStagingPaths_enforcesConflictChecksOnNonStagingPaths()
+      throws Exception {
+    GoogleCloudStorageOptions gcsOptions = getInMemoryGoogleCloudStorageOptions();
+    CountingGoogleCloudStorage countingGcs =
+        new CountingGoogleCloudStorage(new InMemoryGoogleCloudStorage(gcsOptions));
+    String bucket = "staging-conflict-protected-bucket";
+    countingGcs.createBucket(bucket);
+    for (String obj :
+        new String[] {
+          // Same-name directory markers under a clean parent (not masked by a parent file).
+          "clean/_temporary/",
+          "clean/.staging/",
+          "clean/.spark-staging-9/",
+          "clean/.hive-staging_9/",
+          "clean/data.parquet/",
+          // Specific ancestor files under clean parents.
+          "_delta_log",
+          "meta/_spark_metadata",
+          "_archive",
+          "_temporary_extra",
+          ".staging_v2",
+          "part/p=_temporary",
+          "clean/_SUCCESS",
+        }) {
+      countingGcs.createEmptyObject(new StorageResourceId(bucket, obj));
+    }
+
+    GoogleCloudStorageFileSystemImpl skipFs =
+        new GoogleCloudStorageFileSystemImpl(
+            countingGcs,
+            GoogleCloudStorageFileSystemOptions.builder()
+                .setCloudStorageOptions(gcsOptions)
+                .setSkipConflictCheckForStagingPathsEnabled(true)
+                .build());
+    try {
+      for (String sameNameDirPath :
+          new String[] {
+            "clean/_temporary",
+            "clean/.staging",
+            "clean/.spark-staging-9",
+            "clean/.hive-staging_9",
+            "clean/data.parquet",
+          }) {
+        FileAlreadyExistsException e =
+            assertThrows(
+                FileAlreadyExistsException.class,
+                () -> skipFs.create(new URI("gs://" + bucket + "/" + sameNameDirPath)).close());
+        assertThat(e).hasMessageThat().contains("A directory with that name exists");
+      }
+
+      String[][] ancestorConflictCases = {
+        {"_delta_log/00000.json", "_delta_log"},
+        {"meta/_spark_metadata/0", "meta/_spark_metadata"},
+        {"_archive/data.parquet", "_archive"},
+        {"_temporary_extra/part-0", "_temporary_extra"},
+        {".staging_v2/part-0", ".staging_v2"},
+        {"part/p=_temporary/part-0", "part/p=_temporary"},
+        {"clean/_SUCCESS/part-0", "clean/_SUCCESS"},
+      };
+      for (String[] tc : ancestorConflictCases) {
+        FileAlreadyExistsException e =
+            assertThrows(
+                FileAlreadyExistsException.class,
+                () -> skipFs.create(new URI("gs://" + bucket + "/" + tc[0])).close());
+        assertThat(e)
+            .hasMessageThat()
+            .contains(
+                "Cannot create directories because of existing file: gs://" + bucket + "/" + tc[1]);
+      }
+
+      FileAlreadyExistsException mkdirSuccessErr =
+          assertThrows(
+              FileAlreadyExistsException.class,
+              () -> skipFs.mkdirs(new URI("gs://" + bucket + "/clean/_SUCCESS")));
+      assertThat(mkdirSuccessErr)
+          .hasMessageThat()
+          .contains(
+              "Cannot create directories because of existing file: gs://"
+                  + bucket
+                  + "/clean/_SUCCESS");
+    } finally {
+      skipFs.close();
+    }
+  }
+
+  @Test
+  public void testEnsureNoConflictingItemsFalse_disablesConflictChecksGlobally() throws Exception {
+    GoogleCloudStorageOptions gcsOptions = getInMemoryGoogleCloudStorageOptions();
+    CountingGoogleCloudStorage countingGcs =
+        new CountingGoogleCloudStorage(new InMemoryGoogleCloudStorage(gcsOptions));
+    String bucket = "no-conflict-check-bucket";
+    countingGcs.createBucket(bucket);
+    countingGcs.createEmptyObject(new StorageResourceId(bucket, "_delta_log"));
+    countingGcs.createEmptyObject(new StorageResourceId(bucket, "tbl"));
+
+    GoogleCloudStorageFileSystemImpl noConflictCheckFs =
+        new GoogleCloudStorageFileSystemImpl(
+            countingGcs,
+            GoogleCloudStorageFileSystemOptions.builder()
+                .setCloudStorageOptions(gcsOptions)
+                .setEnsureNoConflictingItems(false)
+                .build());
+    try {
+      countingGcs.resetCounts();
+      noConflictCheckFs.create(new URI("gs://" + bucket + "/_delta_log/nested")).close();
+      noConflictCheckFs.mkdirs(new URI("gs://" + bucket + "/tbl/non_staging"));
+      assertThat(countingGcs.getItemInfosCallCount()).isEqualTo(0);
+      assertThat(countingGcs.listObjectInfoCallCount()).isEqualTo(0);
+      assertThat(
+              countingGcs.getItemInfo(new StorageResourceId(bucket, "_delta_log/nested")).exists())
+          .isTrue();
+      assertThat(
+              countingGcs.getItemInfo(new StorageResourceId(bucket, "tbl/non_staging/")).exists())
+          .isTrue();
+    } finally {
+      noConflictCheckFs.close();
     }
   }
 

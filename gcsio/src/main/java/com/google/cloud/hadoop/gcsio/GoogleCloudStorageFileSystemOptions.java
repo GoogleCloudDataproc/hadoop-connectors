@@ -38,6 +38,7 @@ public abstract class GoogleCloudStorageFileSystemOptions {
         .setClientType(ClientType.HTTP_API_CLIENT)
         .setCloudStorageOptions(GoogleCloudStorageOptions.DEFAULT)
         .setEnsureNoConflictingItems(true)
+        .setSkipConflictCheckForStagingPathsEnabled(false)
         .setMarkerFilePattern((String) null)
         .setPerformanceCacheEnabled(false)
         .setPerformanceCacheOptions(PerformanceCachingGoogleCloudStorageOptions.DEFAULT)
@@ -71,6 +72,8 @@ public abstract class GoogleCloudStorageFileSystemOptions {
   public abstract boolean isCloudLoggingEnabled();
 
   public abstract boolean isEnsureNoConflictingItems();
+
+  public abstract boolean isSkipConflictCheckForStagingPathsEnabled();
 
   public void throwIfNotValid() {
     getCloudStorageOptions().throwIfNotValid();
@@ -111,6 +114,9 @@ public abstract class GoogleCloudStorageFileSystemOptions {
     public abstract Builder setCloudLoggingEnabled(boolean cloudLoggingEnabled);
 
     public abstract Builder setEnsureNoConflictingItems(boolean ensureNoConflictingItems);
+
+    public abstract Builder setSkipConflictCheckForStagingPathsEnabled(
+        boolean skipConflictCheckForStagingPathsEnabled);
 
     public abstract GoogleCloudStorageFileSystemOptions build();
   }

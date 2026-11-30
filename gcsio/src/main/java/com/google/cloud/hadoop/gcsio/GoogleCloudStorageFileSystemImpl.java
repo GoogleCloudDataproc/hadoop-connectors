@@ -274,7 +274,7 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     // For example, for a new `gs://bucket/c/d/f` file:
     // - files `gs://bucket/c` and `gs://bucket/c/d` should not exist
     // - directory `gs://bucket/c/d/f/` should not exist
-    if (options.isEnsureNoConflictingItems()) {
+    if (shouldEnsureNoConflictingItems(resourceId)) {
       // Asynchronously check if a directory with the same name exists.
       StorageResourceId dirId = resourceId.toDirectoryId();
       Future<Boolean> conflictingDirExist =
@@ -283,7 +283,12 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
                   () -> getFileInfoInternal(dirId, /* inferImplicitDirectories */ true).exists())
               : immediateFuture(false);
 
-      checkNoFilesConflictingWithDirs(resourceId);
+      try {
+        checkNoFilesConflictingWithDirs(resourceId);
+      } catch (Throwable t) {
+        conflictingDirExist.cancel(/* mayInterruptIfRunning= */ true);
+        throw t;
+      }
 
       // Check if a directory with the same name exists.
       if (getFromFuture(conflictingDirExist)) {
@@ -571,7 +576,7 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
 
     // Before creating a leaf directory we need to check if there are no conflicting files
     // with the same name as any subdirectory
-    if (options.isEnsureNoConflictingItems()) {
+    if (shouldEnsureNoConflictingItems(resourceId)) {
       checkNoFilesConflictingWithDirs(resourceId);
     }
 
@@ -1292,6 +1297,48 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
       // Not a top-level directory, create 0 sized object.
       gcs.createEmptyObject(resourceId);
     }
+  }
+
+  private boolean shouldEnsureNoConflictingItems(StorageResourceId resourceId) {
+    if (!options.isEnsureNoConflictingItems()) {
+      return false;
+    }
+    return !options.isSkipConflictCheckForStagingPathsEnabled()
+        || !isStagingOrSuccessPath(resourceId);
+  }
+
+  /**
+   * Returns {@code true} if {@code resourceId} is for or under a known committer staging directory
+   * ({@code _temporary}, {@code .staging}, {@code .spark-staging-*}, or {@code .hive-staging*}) or
+   * is a {@code _SUCCESS} marker file.
+   */
+  @VisibleForTesting
+  static boolean isStagingOrSuccessPath(StorageResourceId resourceId) {
+    String objectName = resourceId.getObjectName();
+    if (isNullOrEmpty(objectName)) {
+      return false;
+    }
+    int start = 0;
+    int slash;
+    while ((slash = objectName.indexOf('/', start)) >= 0) {
+      if (isStagingDirSegment(objectName, start, slash)) {
+        return true;
+      }
+      start = slash + 1;
+    }
+    return matchesSegment(objectName, start, objectName.length() - start, "_SUCCESS");
+  }
+
+  private static boolean isStagingDirSegment(String objectName, int start, int end) {
+    int len = end - start;
+    return matchesSegment(objectName, start, len, "_temporary")
+        || matchesSegment(objectName, start, len, ".staging")
+        || objectName.startsWith(".spark-staging-", start)
+        || objectName.startsWith(".hive-staging", start);
+  }
+
+  private static boolean matchesSegment(String s, int start, int len, String literal) {
+    return len == literal.length() && s.regionMatches(start, literal, 0, len);
   }
 
   private void checkNoFilesConflictingWithDirs(StorageResourceId resourceId) throws IOException {
