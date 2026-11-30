@@ -171,7 +171,8 @@ public abstract class BaseAbstractGoogleAsyncWriteChannel<T> implements Writable
       if (uploadCache == null) {
         throw e;
       }
-      logger.atWarning().withCause(e).log("Reuploading using cached data");
+      logger.atWarning().withCause(LoggingUrlRedactor.redactThrowable(e)).log(
+          "Reuploading using cached data");
       reuploadFromCache();
     } finally {
       closeInternal();
@@ -257,9 +258,14 @@ public abstract class BaseAbstractGoogleAsyncWriteChannel<T> implements Writable
       if (e.getCause() instanceof Error) {
         throw (Error) e.getCause();
       }
+      // HTTP errors embed the resumable upload URL in their message, and callers log the whole
+      // cause chain, so pass on a redacted copy of the message and cause.
       throw new IOException(
-          String.format("Upload failed for '%s'. details=%s", getResourceString(), e.getMessage()),
-          e.getCause());
+          String.format(
+              "Upload failed for '%s'. details=%s",
+              getResourceString(),
+              e.getMessage() == null ? null : LoggingUrlRedactor.redactUrlsInText(e.getMessage())),
+          LoggingUrlRedactor.redactThrowable(e.getCause()));
     }
   }
 }

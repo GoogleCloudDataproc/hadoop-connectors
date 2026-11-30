@@ -16,14 +16,20 @@
 
 package com.google.cloud.hadoop.gcsio;
 
+import com.google.cloud.hadoop.util.LoggingUrlRedactor;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
 import com.google.gson.Gson;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.MessageLite;
 import com.google.protobuf.MessageOrBuilder;
+import com.google.storage.v2.BidiWriteObjectRequest;
+import com.google.storage.v2.CancelResumableWriteRequest;
+import com.google.storage.v2.QueryWriteStatusRequest;
 import com.google.storage.v2.ReadObjectResponse;
+import com.google.storage.v2.StartResumableWriteResponse;
 import com.google.storage.v2.WriteObjectRequest;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
@@ -43,17 +49,32 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 public class GoogleCloudStorageClientGrpcTracingInterceptor implements ClientInterceptor {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
   public static final String IDEMPOTENCY_TOKEN_HEADER = "x-goog-gcs-idempotency-token";
-
   private static final String DEFAULT_IDEMPOTENCY_TOKEN_VALUE = "IDEMPOTENCY_TOKEN_NOT_FOUND";
   private static final DateTimeFormatter dtf =
       DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss.SSS");
   private static final Metadata.Key<String> idempotencyKey =
       Metadata.Key.of(IDEMPOTENCY_TOKEN_HEADER, Metadata.ASCII_STRING_MARSHALLER);
 
+  @VisibleForTesting
+  static String formatUploadIdForLog(String uploadId) {
+    if (Strings.isNullOrEmpty(uploadId)) {
+      return "";
+    }
+    return LoggingUrlRedactor.digestToken(uploadId);
+  }
+
   @NonNull
   static String fmtProto(@NonNull Object obj) {
     if (obj instanceof WriteObjectRequest) {
       return fmtProto((WriteObjectRequest) obj);
+    } else if (obj instanceof BidiWriteObjectRequest) {
+      return fmtProto((BidiWriteObjectRequest) obj);
+    } else if (obj instanceof StartResumableWriteResponse) {
+      return fmtProto((StartResumableWriteResponse) obj);
+    } else if (obj instanceof QueryWriteStatusRequest) {
+      return fmtProto((QueryWriteStatusRequest) obj);
+    } else if (obj instanceof CancelResumableWriteRequest) {
+      return fmtProto((CancelResumableWriteRequest) obj);
     } else if (obj instanceof ReadObjectResponse) {
       return fmtProto((ReadObjectResponse) obj);
     } else if (obj instanceof MessageOrBuilder) {
@@ -70,12 +91,69 @@ public class GoogleCloudStorageClientGrpcTracingInterceptor implements ClientInt
 
   @NonNull
   static String fmtProto(@NonNull WriteObjectRequest msg) {
-    if (msg.hasChecksummedData()) {
-      ByteString content = msg.getChecksummedData().getContent();
+    boolean hasData = msg.hasChecksummedData();
+    boolean hasUploadId = msg.hasUploadId() && !Strings.isNullOrEmpty(msg.getUploadId());
+    if (hasData || hasUploadId) {
       WriteObjectRequest.Builder b = msg.toBuilder();
-      ByteString snip = updatedContent(content.size());
-      b.getChecksummedDataBuilder().setContent(snip);
+      if (hasData) {
+        ByteString content = msg.getChecksummedData().getContent();
+        b.getChecksummedDataBuilder().setContent(updatedContent(content.size()));
+      }
+      if (hasUploadId) {
+        b.setUploadId(formatUploadIdForLog(msg.getUploadId()));
+      }
       return b.build().toString();
+    }
+    return msg.toString();
+  }
+
+  @NonNull
+  static String fmtProto(@NonNull BidiWriteObjectRequest msg) {
+    boolean hasData = msg.hasChecksummedData();
+    boolean hasUploadId = msg.hasUploadId() && !Strings.isNullOrEmpty(msg.getUploadId());
+    if (hasData || hasUploadId) {
+      BidiWriteObjectRequest.Builder b = msg.toBuilder();
+      if (hasData) {
+        ByteString content = msg.getChecksummedData().getContent();
+        b.getChecksummedDataBuilder().setContent(updatedContent(content.size()));
+      }
+      if (hasUploadId) {
+        b.setUploadId(formatUploadIdForLog(msg.getUploadId()));
+      }
+      return b.build().toString();
+    }
+    return msg.toString();
+  }
+
+  @NonNull
+  static String fmtProto(@NonNull StartResumableWriteResponse msg) {
+    if (!Strings.isNullOrEmpty(msg.getUploadId())) {
+      return msg.toBuilder()
+          .setUploadId(formatUploadIdForLog(msg.getUploadId()))
+          .build()
+          .toString();
+    }
+    return msg.toString();
+  }
+
+  @NonNull
+  static String fmtProto(@NonNull QueryWriteStatusRequest msg) {
+    if (!Strings.isNullOrEmpty(msg.getUploadId())) {
+      return msg.toBuilder()
+          .setUploadId(formatUploadIdForLog(msg.getUploadId()))
+          .build()
+          .toString();
+    }
+    return msg.toString();
+  }
+
+  @NonNull
+  static String fmtProto(@NonNull CancelResumableWriteRequest msg) {
+    if (!Strings.isNullOrEmpty(msg.getUploadId())) {
+      return msg.toBuilder()
+          .setUploadId(formatUploadIdForLog(msg.getUploadId()))
+          .build()
+          .toString();
     }
     return msg.toString();
   }
