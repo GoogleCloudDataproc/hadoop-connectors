@@ -16,6 +16,7 @@
 
 package com.google.cloud.hadoop.gcsio;
 
+import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.*;
 
 import com.google.auth.Credentials;
@@ -218,10 +219,10 @@ public class StorageClientProviderTest {
     StorageClientWrapper storage2 =
         getStorage(TEST_CREDENTIALS, newDownscopedAccessTokenFunc("token-2"));
 
-    assertNotEquals(storage1, storage2);
-    assertEquals(storageClientProvider.cache.size(), 2);
-    assertEquals(getReferences(storage1), 1);
-    assertEquals(getReferences(storage2), 1);
+    assertThat(storage1).isNotSameInstanceAs(storage2);
+    assertThat(storageClientProvider.cache.size()).isEqualTo(2);
+    assertThat(getReferences(storage1)).isEqualTo(1);
+    assertThat(getReferences(storage2)).isEqualTo(1);
   }
 
   @Test
@@ -231,9 +232,9 @@ public class StorageClientProviderTest {
     StorageClientWrapper storage1 = getStorage(credentials, /* downscopedAccessTokenFn= */ null);
     StorageClientWrapper storage2 = getStorage(credentials, /* downscopedAccessTokenFn= */ null);
 
-    assertEquals(storage1, storage2);
-    assertEquals(storageClientProvider.cache.size(), 1);
-    assertEquals(getReferences(storage1), 2);
+    assertThat(storage1).isSameInstanceAs(storage2);
+    assertThat(storageClientProvider.cache.size()).isEqualTo(1);
+    assertThat(getReferences(storage1)).isEqualTo(2);
   }
 
   @Test
@@ -241,16 +242,16 @@ public class StorageClientProviderTest {
     Credentials credentials1 = newCredentials("token");
     Credentials credentials2 = newCredentials("token");
     // Credentials are compared by identity, so equal objects still get their own storage object.
-    assertEquals(credentials1, credentials2);
-    assertNotSame(credentials1, credentials2);
+    assertThat(credentials1).isEqualTo(credentials2);
+    assertThat(credentials1).isNotSameInstanceAs(credentials2);
 
     StorageClientWrapper storage1 = getStorage(credentials1, /* downscopedAccessTokenFn= */ null);
     StorageClientWrapper storage2 = getStorage(credentials2, /* downscopedAccessTokenFn= */ null);
 
-    assertNotEquals(storage1, storage2);
-    assertEquals(storageClientProvider.cache.size(), 2);
-    assertEquals(getReferences(storage1), 1);
-    assertEquals(getReferences(storage2), 1);
+    assertThat(storage1).isNotSameInstanceAs(storage2);
+    assertThat(storageClientProvider.cache.size()).isEqualTo(2);
+    assertThat(getReferences(storage1)).isEqualTo(1);
+    assertThat(getReferences(storage2)).isEqualTo(1);
   }
 
   @Test
