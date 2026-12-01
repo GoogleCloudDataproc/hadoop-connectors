@@ -144,9 +144,11 @@ public class StorageClientProvider {
       Credentials credentials,
       GoogleCloudStorageOptions storageOptions,
       Function<List<AccessBoundary>, String> downscopedAccessTokenFn) {
+    // The credentials are left out of optionsKey. CacheKey compares them by identity, and their
+    // hashCode() can change when the access token is refreshed. A key that is already in the
+    // cache must keep its hash code.
     StorageClientProviderCacheKey optionsKey =
         StorageClientProviderCacheKey.builder()
-            .setCredentials(credentials)
             .setHttpHeaders(storageOptions.getHttpRequestHeaders())
             .setIsDirectPathPreferred(storageOptions.isDirectPathPreferred())
             .setIsDownScopingEnabled(downscopedAccessTokenFn != null)

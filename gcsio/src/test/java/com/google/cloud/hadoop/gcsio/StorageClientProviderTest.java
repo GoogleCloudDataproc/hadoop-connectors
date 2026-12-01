@@ -22,10 +22,12 @@ import static org.junit.Assert.*;
 import com.google.auth.Credentials;
 import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.auth.oauth2.OAuth2Credentials;
 import com.google.cloud.hadoop.util.AccessBoundary;
 import com.google.cloud.hadoop.util.AsyncWriteChannelOptions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.testing.EqualsTester;
 import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
@@ -91,6 +93,17 @@ public class StorageClientProviderTest {
   /** Returns a new credentials object on every call. */
   private static Credentials newCredentials(String token) {
     return GoogleCredentials.create(new AccessToken(token, null));
+  }
+
+  /** Returns credentials whose hash code changes on every refresh. */
+  private static OAuth2Credentials newRefreshableCredentials() {
+    AtomicInteger refreshCount = new AtomicInteger();
+    return new OAuth2Credentials(new AccessToken("token-0", null)) {
+      @Override
+      public AccessToken refreshAccessToken() {
+        return new AccessToken("token-" + refreshCount.incrementAndGet(), null);
+      }
+    };
   }
 
   /** Returns a new function object on every call. */
@@ -373,6 +386,77 @@ public class StorageClientProviderTest {
                     credentials2, TEST_STORAGE_OPTIONS, /* downscopedAccessTokenFn= */ null)))
         .isSameInstanceAs(storage2);
     assertThat(getReferences(storage2)).isEqualTo(1);
+  }
+
+  @Test
+  public void getStorage_afterCredentialsRefresh_returnsCachedStorageObject() throws Exception {
+    OAuth2Credentials credentials = newRefreshableCredentials();
+    StorageClientWrapper storage1 = getStorage(credentials, /* downscopedAccessTokenFn= */ null);
+    int hashCodeBeforeRefresh = credentials.hashCode();
+
+    credentials.refresh();
+
+    // The refresh changes the hash code of the credentials, but not the cache key.
+    assertThat(credentials.hashCode()).isNotEqualTo(hashCodeBeforeRefresh);
+    StorageClientWrapper storage2 = getStorage(credentials, /* downscopedAccessTokenFn= */ null);
+    assertThat(storage2).isSameInstanceAs(storage1);
+    assertThat(storageClientProvider.cache.size()).isEqualTo(1);
+    assertThat(getReferences(storage1)).isEqualTo(2);
+  }
+
+  @Test
+  public void close_afterCredentialsRefresh_removesStorageObjectFromCache() throws Exception {
+    OAuth2Credentials credentials = newRefreshableCredentials();
+    StorageClientWrapper storage = getStorage(credentials, /* downscopedAccessTokenFn= */ null);
+    int hashCodeBeforeRefresh = credentials.hashCode();
+
+    credentials.refresh();
+    assertThat(credentials.hashCode()).isNotEqualTo(hashCodeBeforeRefresh);
+    storageClientProvider.close(storage);
+
+    assertThat(storageClientProvider.cache.size()).isEqualTo(0);
+    assertThat(storageClientProvider.storageClientToReferenceMap).isEmpty();
+    assertThat(storageClientProvider.storageToCacheKeyMap).isEmpty();
+  }
+
+  @Test
+  public void computeCacheKey_equalsAndHashCode() {
+    Credentials credentials1 = newCredentials("token");
+    Credentials credentials2 = newCredentials("token");
+    Function<List<AccessBoundary>, String> tokenFn1 = newDownscopedAccessTokenFunc("token");
+    Function<List<AccessBoundary>, String> tokenFn2 = newDownscopedAccessTokenFunc("token");
+    GoogleCloudStorageOptions otherOptions =
+        TEST_STORAGE_OPTIONS.toBuilder().setTraceLogEnabled(false).build();
+
+    new EqualsTester()
+        // The same objects and equal options.
+        .addEqualityGroup(
+            storageClientProvider.computeCacheKey(credentials1, TEST_STORAGE_OPTIONS, tokenFn1),
+            storageClientProvider.computeCacheKey(credentials1, TEST_STORAGE_OPTIONS, tokenFn1))
+        // Equal credentials that are a different object.
+        .addEqualityGroup(
+            storageClientProvider.computeCacheKey(credentials2, TEST_STORAGE_OPTIONS, tokenFn1))
+        // A different function object.
+        .addEqualityGroup(
+            storageClientProvider.computeCacheKey(credentials1, TEST_STORAGE_OPTIONS, tokenFn2))
+        // No function.
+        .addEqualityGroup(
+            storageClientProvider.computeCacheKey(
+                credentials1, TEST_STORAGE_OPTIONS, /* downscopedAccessTokenFn= */ null))
+        // No credentials.
+        .addEqualityGroup(
+            storageClientProvider.computeCacheKey(
+                /* credentials= */ null, TEST_STORAGE_OPTIONS, tokenFn1))
+        // Neither credentials nor a function.
+        .addEqualityGroup(
+            storageClientProvider.computeCacheKey(
+                /* credentials= */ null, TEST_STORAGE_OPTIONS, /* downscopedAccessTokenFn= */ null),
+            storageClientProvider.computeCacheKey(
+                /* credentials= */ null, TEST_STORAGE_OPTIONS, /* downscopedAccessTokenFn= */ null))
+        // Different options.
+        .addEqualityGroup(
+            storageClientProvider.computeCacheKey(credentials1, otherOptions, tokenFn1))
+        .testEquals();
   }
 
   @Test

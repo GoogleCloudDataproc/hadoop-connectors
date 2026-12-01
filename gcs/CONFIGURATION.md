@@ -555,13 +555,37 @@ better latency and increased bandwidth. Currently supported only for read/write 
    * `CHUNK_UPLOAD` uploads file in chunks, size of chunks are configurable via
      `fs.gs.outputstream.upload.chunk.size`
 
-* `fs.gs.storage.client.cache.enable` (default: `false`) enables gRPC storage
-  client caching. A cached client is reused only when the client options that
-  are part of the cache key are equal and the same credentials object and the
-  same downscoped access token function object are used. FileSystem objects
-  that create their own credentials or access token provider do not share a
-  client. A cached client is kept until every FileSystem object that uses it
-  is closed, so close FileSystem objects that are no longer needed.
+* `fs.gs.storage.client.cache.enable` (default: `false`)
+
+    Enables caching of the gRPC storage client. Is effective only if
+    `fs.gs.client.type` is set to `STORAGE_CLIENT`.
+
+    A cached client is reused only when both of these are true:
+
+    * The same credentials object and the same downscoped access token
+      function object are used. They are compared as objects, not by value, so
+      two credentials objects that were created separately do not match, even
+      if they are for the same account.
+    * These client options are equal: custom HTTP headers
+      (`fs.gs.storage.http.headers.<HEADER>`), DirectPath
+      (`fs.gs.grpc.directpath.enable`), trace logging
+      (`fs.gs.tracelog.enable`), project ID (`fs.gs.project.id`), universe
+      domain (`fs.gs.universe.domain`), and the output stream and upload
+      options (for example `fs.gs.outputstream.upload.chunk.size` and
+      `fs.gs.client.upload.type`).
+
+    Each `GoogleHadoopFileSystem` instance creates its credentials from its
+    configuration. For most authentication types (for example `COMPUTE_ENGINE`,
+    `SERVICE_ACCOUNT_JSON_KEYFILE` and `ACCESS_TOKEN_PROVIDER`) every instance
+    gets its own credentials object, and with downscoped access tokens every
+    instance gets its own token function. Such instances do not share a
+    client, even if they have the same configuration. A client is shared by
+    code that uses the `gcsio` library directly and passes the same
+    credentials object or the same access token function object to several
+    clients.
+
+    A cached client is kept until every FileSystem object that uses it is
+    closed, so close FileSystem objects that are no longer needed.
 
 
 ### Bidi configurations

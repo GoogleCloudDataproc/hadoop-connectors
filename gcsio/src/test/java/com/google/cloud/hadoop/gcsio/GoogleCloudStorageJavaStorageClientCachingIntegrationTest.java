@@ -21,6 +21,9 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 
+import com.google.auth.Credentials;
+import com.google.auth.oauth2.AccessToken;
+import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.hadoop.util.AccessBoundary;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
@@ -81,6 +84,32 @@ public class GoogleCloudStorageJavaStorageClientCachingIntegrationTest {
   }
 
   @Test
+  public void reusesCachedStorageClient_cacheEnabled_sameCredentials() throws IOException {
+    Credentials credentials = newCredentials();
+    GoogleCloudStorageClientImpl gcs1 =
+        createGcsClient(null, true, credentials, /* downscopedAccessTokenFn= */ null);
+    GoogleCloudStorageClientImpl gcs2 =
+        createGcsClient(null, true, credentials, /* downscopedAccessTokenFn= */ null);
+
+    assertThat(gcs1.storageWrapper).isSameInstanceAs(gcs2.storageWrapper);
+  }
+
+  @Test
+  public void createsNewClient_cacheEnabled_differentCredentials() throws IOException {
+    Credentials credentials1 = newCredentials();
+    Credentials credentials2 = newCredentials();
+    // The credentials are equal, but they are different objects.
+    assertThat(credentials1).isEqualTo(credentials2);
+
+    GoogleCloudStorageClientImpl gcs1 =
+        createGcsClient(null, true, credentials1, /* downscopedAccessTokenFn= */ null);
+    GoogleCloudStorageClientImpl gcs2 =
+        createGcsClient(null, true, credentials2, /* downscopedAccessTokenFn= */ null);
+
+    assertThat(gcs1.storageWrapper).isNotSameInstanceAs(gcs2.storageWrapper);
+  }
+
+  @Test
   public void createsNewClient_cacheDisabled() throws IOException {
     GoogleCloudStorageClientImpl test_gcs1 = createGcsClient(null, false);
     GoogleCloudStorageClientImpl test_gcs2 = createGcsClient(null, false);
@@ -91,6 +120,11 @@ public class GoogleCloudStorageJavaStorageClientCachingIntegrationTest {
   /** Returns a new function object on every call. */
   private static Function<List<AccessBoundary>, String> newDownscopedAccessTokenFunc(String token) {
     return ignore -> token;
+  }
+
+  /** Returns a new credentials object on every call. */
+  private static Credentials newCredentials() {
+    return GoogleCredentials.create(new AccessToken("testAccessToken", null));
   }
 
   private GoogleCloudStorageClientImpl createGcsClient(
@@ -104,6 +138,16 @@ public class GoogleCloudStorageJavaStorageClientCachingIntegrationTest {
       boolean enableCache,
       Function<List<AccessBoundary>, String> downscopedAccessTokenFn)
       throws IOException {
+    return createGcsClient(
+        optionsBuilder, enableCache, /* credentials= */ null, downscopedAccessTokenFn);
+  }
+
+  private GoogleCloudStorageClientImpl createGcsClient(
+      @Nullable GoogleCloudStorageOptions.Builder optionsBuilder,
+      boolean enableCache,
+      @Nullable Credentials credentials,
+      @Nullable Function<List<AccessBoundary>, String> downscopedAccessTokenFn)
+      throws IOException {
     if (optionsBuilder == null) {
       optionsBuilder = getStandardOptionBuilder();
     }
@@ -111,7 +155,7 @@ public class GoogleCloudStorageJavaStorageClientCachingIntegrationTest {
     GoogleCloudStorageClientImpl client =
         GoogleCloudStorageClientImpl.builder()
             .setOptions(optionsBuilder.build())
-            .setCredentials(null)
+            .setCredentials(credentials)
             .setDownscopedAccessTokenFn(downscopedAccessTokenFn)
             .build();
     createdClients.add(client);
