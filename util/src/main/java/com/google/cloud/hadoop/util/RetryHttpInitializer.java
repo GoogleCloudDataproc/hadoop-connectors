@@ -35,6 +35,7 @@ import com.google.auth.http.HttpCredentialsAdapter;
 import com.google.cloud.hadoop.util.interceptors.InvocationIdInterceptor;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.flogger.LazyArgs;
 import com.google.common.flogger.LogContext;
 import java.io.IOException;
 import java.util.Set;
@@ -211,7 +212,9 @@ public class RetryHttpInitializer implements HttpRequestInitializer {
             .log(
                 "Encountered status code %d when sending %s request to URL '%s'."
                     + " Delegating to response handler for possible retry.",
-                response.getStatusCode(), request.getRequestMethod(), request.getUrl());
+                response.getStatusCode(),
+                request.getRequestMethod(),
+                LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrl(request.getUrl())));
       }
     }
 
@@ -230,7 +233,8 @@ public class RetryHttpInitializer implements HttpRequestInitializer {
           String escapedLocation = redirectLocation.replace("+", "%2B");
           logger.atFine().log(
               "Redirect path '%s' contains unescaped '+', replacing with '%%2B': '%s'",
-              redirectLocation, escapedLocation);
+              LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrlString(redirectLocation)),
+              LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrlString(escapedLocation)));
           response.getHeaders().setLocation(escapedLocation);
         }
       }
@@ -253,7 +257,9 @@ public class RetryHttpInitializer implements HttpRequestInitializer {
         throws IOException {
       // We sadly don't get anything helpful to see if this is something we want to log.
       // As a result we'll turn down the logging level to debug.
-      logger.atFine().log("Encountered an IOException when accessing URL %s", httpRequest.getUrl());
+      logger.atFine().log(
+          "Encountered an IOException when accessing URL %s",
+          LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrl(httpRequest.getUrl())));
       tracker.trackIOException();
 
       long backoffStartTime = System.currentTimeMillis();
