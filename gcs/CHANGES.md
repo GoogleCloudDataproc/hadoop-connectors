@@ -1,6 +1,7 @@
 # Release Notes
 
 ## Next
+1. Improve request and trace log formatting and hygiene.
 
 ## 2.2.35 - 2026-11-20
 1. Prevent dot-segment path normalization during rename and path conversion
