@@ -3,6 +3,7 @@
 ## Next
 1. Fix flaky test
 1. fix: Fix hangs and EOF errors in gRPC reads with fast-fail disabled
+1. Improve request and trace log formatting and hygiene.
 
 ## 4.0.11 - 2026-11-20
 1. Prevent dot-segment path normalization during rename and path conversion
