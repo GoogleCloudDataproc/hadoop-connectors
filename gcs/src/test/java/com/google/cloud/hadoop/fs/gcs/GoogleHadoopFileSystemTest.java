@@ -198,6 +198,7 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
   @Test
   public void testGetDefaultPortIndicatesPortsAreNotUsed() throws Exception {
     Configuration config = new Configuration();
+    config.setBoolean(GCS_LAZY_INITIALIZATION_ENABLE.getKey(), true);
     config.set("fs.gs.auth.access.token.provider.impl", TestingAccessTokenProvider.class.getName());
     config.setEnum("fs.gs.client.type", storageClientType);
     URI gsUri = new URI("gs://foobar/");
