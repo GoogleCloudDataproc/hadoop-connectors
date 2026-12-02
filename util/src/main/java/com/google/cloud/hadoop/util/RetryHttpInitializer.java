@@ -34,6 +34,7 @@ import com.google.cloud.hadoop.util.interceptors.InvocationIdInterceptor;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.flogger.LazyArgs;
 import java.io.IOException;
 import java.util.Set;
 import org.apache.http.HttpStatus;
@@ -115,20 +116,22 @@ public class RetryHttpInitializer implements HttpRequestInitializer {
                 LOG_MESSAGE_FORMAT,
                 httpResponse.getStatusCode(),
                 httpRequest.getRequestMethod(),
-                httpRequest.getUrl());
+                LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrl(httpRequest.getUrl())));
             break;
           default:
             logger.atInfo().atMostEvery(10, SECONDS).log(
                 "Encountered status code %d (and maybe others) when sending %s request to URL '%s'."
                     + " Delegating to response handler for possible retry.",
-                httpResponse.getStatusCode(), httpRequest.getRequestMethod(), httpRequest.getUrl());
+                httpResponse.getStatusCode(),
+                httpRequest.getRequestMethod(),
+                LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrl(httpRequest.getUrl())));
         }
       } else if (responseCodesToLog.contains(httpResponse.getStatusCode())) {
         logger.atInfo().log(
             LOG_MESSAGE_FORMAT,
             httpResponse.getStatusCode(),
             httpRequest.getRequestMethod(),
-            httpRequest.getUrl());
+            LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrl(httpRequest.getUrl())));
       }
 
       return delegateResponseHandler.handleResponse(httpRequest, httpResponse, supportsRetry);
@@ -139,7 +142,9 @@ public class RetryHttpInitializer implements HttpRequestInitializer {
         throws IOException {
       // We sadly don't get anything helpful to see if this is something we want to log. As a result
       // we'll turn down the logging level to debug.
-      logger.atFine().log("Encountered an IOException when accessing URL %s", httpRequest.getUrl());
+      logger.atFine().log(
+          "Encountered an IOException when accessing URL %s",
+          LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrl(httpRequest.getUrl())));
       return delegateIOExceptionHandler.handleIOException(httpRequest, supportsRetry);
     }
   }
@@ -199,7 +204,8 @@ public class RetryHttpInitializer implements HttpRequestInitializer {
           String escapedLocation = redirectLocation.replace("+", "%2B");
           logger.atFine().log(
               "Redirect path '%s' contains unescaped '+', replacing with '%%2B': '%s'",
-              redirectLocation, escapedLocation);
+              LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrlString(redirectLocation)),
+              LazyArgs.lazy(() -> LoggingUrlRedactor.redactUrlString(escapedLocation)));
           response.getHeaders().setLocation(escapedLocation);
         }
       }

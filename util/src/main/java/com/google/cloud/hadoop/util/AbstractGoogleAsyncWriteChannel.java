@@ -86,7 +86,7 @@ public abstract class AbstractGoogleAsyncWriteChannel<T extends AbstractGoogleCl
       } catch (IOException ioe) {
         S response = createResponseFromException(ioe);
         if (response != null) {
-          logger.atWarning().withCause(ioe).log(
+          logger.atWarning().withCause(LoggingUrlRedactor.redactThrowable(ioe)).log(
               "Received IOException, but successfully converted to response '%s'.", response);
           return response;
         }
