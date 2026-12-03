@@ -1,5 +1,7 @@
 # Release Notes
 
+## Next
+
 ## 3.1.24 - 2026-12-03
 1. Fix flaky test
 1. Improve request and trace log formatting and hygiene.
