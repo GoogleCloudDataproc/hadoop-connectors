@@ -1,6 +1,6 @@
 # Release Notes
 
-## Next
+## 4.0.12 - 2026-12-03
 1. Fix flaky test
 1. fix: Fix hangs and EOF errors in gRPC reads with fast-fail disabled
 1. Improve request and trace log formatting and hygiene.
