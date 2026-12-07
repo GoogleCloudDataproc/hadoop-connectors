@@ -26,16 +26,21 @@ import static com.google.cloud.hadoop.util.interceptors.InvocationIdInterceptor.
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions.Protocol;
+import com.google.cloud.gcs.analyticscore.client.GcsFileInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsRetryOptions;
 import com.google.cloud.gcs.analyticscore.client.auth.AuthType;
+import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageInputStream;
 import com.google.cloud.hadoop.fs.gcs.auth.AbstractDelegationTokenBinding;
 import com.google.cloud.hadoop.fs.gcs.auth.TestDelegationTokenBindingImpl;
 import com.google.cloud.hadoop.gcsio.FileInfo;
@@ -46,6 +51,7 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions.ClientT
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageItemInfo;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageOptions;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageReadOptions;
+import com.google.cloud.hadoop.gcsio.ListFileOptions;
 import com.google.cloud.hadoop.gcsio.MethodOutcome;
 import com.google.cloud.hadoop.gcsio.StorageResourceId;
 import com.google.cloud.hadoop.gcsio.UriPaths;
@@ -56,6 +62,7 @@ import com.google.cloud.hadoop.util.InvocationIdContext;
 import com.google.cloud.hadoop.util.LoggingFormatter;
 import com.google.cloud.hadoop.util.interceptors.LoggingInterceptor;
 import com.google.cloud.hadoop.util.testing.TestingAccessTokenProvider;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.ByteArrayOutputStream;
@@ -68,7 +75,9 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.channels.WritableByteChannel;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.logging.Formatter;
 import java.util.logging.Level;
@@ -89,6 +98,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
+import org.mockito.ArgumentCaptor;
 
 /** Unit tests for {@link GoogleHadoopFileSystem} class. */
 @RunWith(Parameterized.class)
@@ -557,6 +567,84 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
       assertThat(exception.getMessage())
           .isEqualTo(
               "Expected status to be of type GoogleHadoopFileStatus, but found class org.apache.hadoop.fs.FileStatus");
+    }
+  }
+
+  @Test
+  public void listStatus_requestsGenerationFieldAndOpenPropagatesContentGeneration()
+      throws Exception {
+    URI bucketUri = new URI("gs://list-open-bucket/");
+    URI dirUri = new URI("gs://list-open-bucket/dir");
+    FileInfo listedFileInfo =
+        FileInfo.fromItemInfo(
+            GoogleCloudStorageItemInfo.createObject(
+                new StorageResourceId("list-open-bucket", "dir/object"),
+                /* creationTime= */ 10L,
+                /* modificationTime= */ 15L,
+                /* size= */ 200L,
+                "text/plain",
+                /* contentEncoding= */ null,
+                /* metadata= */ null,
+                /* contentGeneration= */ 42L,
+                /* metaGeneration= */ 1L,
+                /* verificationAttributes= */ null));
+    GoogleCloudStorageFileSystem mockGcsFs = mock(GoogleCloudStorageFileSystem.class);
+    when(mockGcsFs.getOptions()).thenReturn(GoogleCloudStorageFileSystemOptions.DEFAULT);
+    when(mockGcsFs.listFileInfo(eq(dirUri), any(ListFileOptions.class)))
+        .thenReturn(ImmutableList.of(listedFileInfo));
+    when(mockGcsFs.listFileInfoStartingFrom(eq(dirUri), any(ListFileOptions.class)))
+        .thenReturn(ImmutableList.of(listedFileInfo));
+
+    List<GcsFileInfo> capturedGcsFileInfos = new ArrayList<>();
+    GoogleCloudStorageInputStream mockAnalyticsStream = mock(GoogleCloudStorageInputStream.class);
+
+    Configuration config = new Configuration();
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    try (GoogleHadoopFileSystem fs =
+        new GoogleHadoopFileSystem(mockGcsFs) {
+          @Override
+          GoogleCloudStorageInputStream createAnalyticsCoreInputStream(GcsFileInfo gcsFileInfo) {
+            capturedGcsFileInfos.add(gcsFileInfo);
+            return mockAnalyticsStream;
+          }
+        }) {
+      fs.initialize(bucketUri, config);
+
+      FileStatus[] listedStatuses = fs.listStatus(new Path("gs://list-open-bucket/dir"));
+      FileStatus[] listedStartingFromStatuses =
+          fs.listStatusStartingFrom(new Path("gs://list-open-bucket/dir"));
+
+      ArgumentCaptor<ListFileOptions> listOptionsCaptor =
+          ArgumentCaptor.forClass(ListFileOptions.class);
+      verify(mockGcsFs).listFileInfo(eq(dirUri), listOptionsCaptor.capture());
+      assertThat(Arrays.asList(listOptionsCaptor.getValue().getFields().split(",")))
+          .contains("generation");
+
+      ArgumentCaptor<ListFileOptions> startFromOptionsCaptor =
+          ArgumentCaptor.forClass(ListFileOptions.class);
+      verify(mockGcsFs).listFileInfoStartingFrom(eq(dirUri), startFromOptionsCaptor.capture());
+      assertThat(Arrays.asList(startFromOptionsCaptor.getValue().getFields().split(",")))
+          .contains("generation");
+
+      assertThat(listedStatuses).hasLength(1);
+      assertThat(listedStartingFromStatuses).hasLength(1);
+
+      try (FSDataInputStream openFromStatus = fs.open(listedStatuses[0]);
+          FSDataInputStream openFromBuilder =
+              fs.openFile(listedStatuses[0].getPath())
+                  .withFileStatus(listedStatuses[0])
+                  .build()
+                  .get()) {
+        assertThat(openFromStatus).isNotNull();
+        assertThat(openFromBuilder).isNotNull();
+      }
+
+      assertThat(capturedGcsFileInfos).hasSize(2);
+      for (GcsFileInfo captured : capturedGcsFileInfos) {
+        assertThat(captured.getItemInfo().getContentGeneration()).isEqualTo(Optional.of(42L));
+        assertThat(captured.getItemInfo().getItemId().getContentGeneration())
+            .isEqualTo(Optional.of(42L));
+      }
     }
   }
 

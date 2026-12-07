@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -285,6 +286,77 @@ public class GoogleHadoopFSInputStreamTest {
     assertThat(gcsFileInfo.getItemInfo().getItemId().getContentGeneration())
         .isEqualTo(Optional.of(1L));
     verify(mockGhfs, never()).createAnalyticsCoreInputStream(any(GcsItemId.class));
+  }
+
+  @Test
+  public void create_withAnalyticsCoreEnabled_usesContentGenerationFromFileInfo()
+      throws IOException {
+    FileInfo fileInfoWithoutResourceGen =
+        FileInfo.fromItemInfo(
+            GoogleCloudStorageItemInfo.createObject(
+                new StorageResourceId("test-bucket", "test-file"),
+                /* creationTime= */ 0L,
+                /* modificationTime= */ 0L,
+                /* size= */ 1000L,
+                /* contentType= */ null,
+                /* contentEncoding= */ null,
+                /* metadata= */ null,
+                /* contentGeneration= */ 42L,
+                /* metaGeneration= */ 1L,
+                /* verificationAttributes= */ null));
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+    when(mockGcsFs.getFileInfoObject(gcsPath)).thenReturn(fileInfoWithoutResourceGen);
+    when(mockGhfs.createAnalyticsCoreInputStream(any(GcsFileInfo.class)))
+        .thenReturn(mockAnalyticsInputStream);
+
+    GoogleHadoopFSInputStream streamFromPath =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+    GoogleHadoopFSInputStream streamFromFileInfo =
+        GoogleHadoopFSInputStream.create(mockGhfs, fileInfoWithoutResourceGen, statistics);
+
+    assertThat(streamFromPath).isNotNull();
+    assertThat(streamFromFileInfo).isNotNull();
+    verify(mockGcsFs).getFileInfoObject(gcsPath);
+    ArgumentCaptor<GcsFileInfo> gcsFileInfoCaptor = ArgumentCaptor.forClass(GcsFileInfo.class);
+    verify(mockGhfs, times(2)).createAnalyticsCoreInputStream(gcsFileInfoCaptor.capture());
+    for (GcsFileInfo captured : gcsFileInfoCaptor.getAllValues()) {
+      assertThat(captured.getItemInfo().getContentGeneration()).isEqualTo(Optional.of(42L));
+      assertThat(captured.getItemInfo().getItemId().getContentGeneration())
+          .isEqualTo(Optional.of(42L));
+    }
+    verify(mockGhfs, never()).createAnalyticsCoreInputStream(any(GcsItemId.class));
+  }
+
+  @Test
+  public void create_withAnalyticsCoreEnabled_zeroContentGenerationLeavesGenerationEmpty()
+      throws IOException {
+    FileInfo fileInfoWithoutGeneration =
+        FileInfo.fromItemInfo(
+            GoogleCloudStorageItemInfo.createObject(
+                new StorageResourceId("test-bucket", "test-file"),
+                /* creationTime= */ 0L,
+                /* modificationTime= */ 0L,
+                /* size= */ 1000L,
+                /* contentType= */ null,
+                /* contentEncoding= */ null,
+                /* metadata= */ null,
+                /* contentGeneration= */ 0L,
+                /* metaGeneration= */ 1L,
+                /* verificationAttributes= */ null));
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+    when(mockGhfs.createAnalyticsCoreInputStream(any(GcsFileInfo.class)))
+        .thenReturn(mockAnalyticsInputStream);
+
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, fileInfoWithoutGeneration, statistics);
+
+    assertThat(inputStream).isNotNull();
+    ArgumentCaptor<GcsFileInfo> gcsFileInfoCaptor = ArgumentCaptor.forClass(GcsFileInfo.class);
+    verify(mockGhfs).createAnalyticsCoreInputStream(gcsFileInfoCaptor.capture());
+    GcsFileInfo captured = gcsFileInfoCaptor.getValue();
+    assertThat(captured.getItemInfo().getContentGeneration()).isEqualTo(Optional.empty());
+    assertThat(captured.getItemInfo().getItemId().getContentGeneration())
+        .isEqualTo(Optional.empty());
   }
 
   @Test
