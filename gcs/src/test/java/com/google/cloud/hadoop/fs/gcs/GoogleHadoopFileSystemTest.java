@@ -991,6 +991,87 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
   }
 
   @Test
+  public void initialize_downscopedTokensAndImpersonation_analyticsCoreDisabled_throwsIOException()
+      throws Exception {
+    Configuration config = accessTokenProviderConfig(DownscopedAccessTokenProvider.class);
+    config.setBoolean("fs.gs.analytics.core.enable", false);
+    config.set(
+        "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+
+    IOException exception =
+        assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
+
+    assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
+    assertThat(exception).hasMessageThat().contains("impersonation");
+  }
+
+  @Test
+  public void initialize_downscopedTokensAndImpersonation_analyticsCoreEnabled_throwsIOException()
+      throws Exception {
+    Configuration config = accessTokenProviderConfig(DownscopedAccessTokenProvider.class);
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.set(
+        "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+
+    IOException exception =
+        assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
+
+    assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
+    assertThat(exception).hasMessageThat().contains("impersonation");
+  }
+
+  @Test
+  public void initialize_downscopedDelegationTokenAndImpersonation_throwsIOException()
+      throws Exception {
+    Configuration config = new Configuration();
+    config.setClass(
+        "fs.gs.delegation.token.binding",
+        DownscopedDelegationTokenBinding.class,
+        AbstractDelegationTokenBinding.class);
+    config.set(
+        "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+
+    IOException exception =
+        assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
+
+    assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
+    assertThat(exception).hasMessageThat().contains("impersonation");
+  }
+
+  @Test
+  public void initialize_downscopedTokensAndUnmatchedUserImpersonation_succeeds() throws Exception {
+    Configuration config = accessTokenProviderConfig(DownscopedAccessTokenProvider.class);
+    config.setBoolean("fs.gs.analytics.core.enable", false);
+    config.set(
+        "fs.gs.auth.impersonation.service.account.for.user.unmatched-test-user",
+        "impersonated-sa@proj.iam.gserviceaccount.com");
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+
+    fs.initialize(new URI("gs://foobar/"), config);
+
+    assertThat(fs.isAnalyticsCoreEnabled()).isFalse();
+    fs.close();
+  }
+
+  @Test
+  public void initialize_genericTokensAndImpersonation_analyticsCoreEnabled_succeeds()
+      throws Exception {
+    Configuration config = accessTokenProviderConfig(TestingAccessTokenProvider.class);
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.set(
+        "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+
+    fs.initialize(new URI("gs://foobar/"), config);
+
+    assertThat(fs.isAnalyticsCoreEnabled()).isTrue();
+    fs.close();
+  }
+
+  @Test
   public void initialize_analyticsCoreEnabled_defaultClientType_usesHttpProtocol()
       throws Exception {
     Configuration config = accessTokenProviderConfig(TestingAccessTokenProvider.class);
@@ -1317,6 +1398,21 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     @Override
     public Configuration getConf() {
       return config;
+    }
+  }
+
+  /**
+   * A delegation token binding whose deployed provider reports {@link
+   * AccessTokenProvider.AccessTokenType#DOWNSCOPED}.
+   */
+  public static final class DownscopedDelegationTokenBinding
+      extends TestDelegationTokenBindingImpl {
+
+    @Override
+    public AccessTokenProvider deployUnbonded() {
+      DownscopedAccessTokenProvider provider = new DownscopedAccessTokenProvider();
+      provider.setConf(getConfig());
+      return provider;
     }
   }
 }

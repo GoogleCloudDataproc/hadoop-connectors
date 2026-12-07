@@ -315,6 +315,20 @@ public class HadoopCredentialsConfiguration {
         getImpersonationServiceAccount(config, keyPrefixesVararg);
     if (serviceAccountToImpersonate.isPresent()) {
       checkNotNull(sourceCredentials, "credentials can not be null");
+      if (sourceCredentials instanceof AccessTokenProviderCredentials) {
+        AccessTokenProvider accessTokenProvider =
+            ((AccessTokenProviderCredentials) sourceCredentials).getAccessTokenProvider();
+        if (accessTokenProvider != null
+            && accessTokenProvider.getAccessTokenType()
+                == AccessTokenProvider.AccessTokenType.DOWNSCOPED) {
+          throw new IOException(
+              String.format(
+                  "Service account impersonation cannot be combined with a %s %s because"
+                      + " ImpersonatedCredentials cannot carry per-request access boundaries.",
+                  AccessTokenProvider.AccessTokenType.DOWNSCOPED,
+                  AccessTokenProvider.class.getSimpleName()));
+        }
+      }
       List<String> keyPrefixes = getConfigKeyPrefixes(keyPrefixesVararg);
       Supplier<HttpTransport> transport = getHttpTransport(config, keyPrefixes);
       ImpersonatedCredentials impersonatedCredentials =

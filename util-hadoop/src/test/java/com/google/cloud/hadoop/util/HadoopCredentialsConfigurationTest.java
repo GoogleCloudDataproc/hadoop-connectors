@@ -41,8 +41,10 @@ import com.google.api.client.testing.http.MockLowLevelHttpResponse;
 import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.ExternalAccountCredentials;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.auth.oauth2.ImpersonatedCredentials;
 import com.google.auth.oauth2.ServiceAccountCredentials;
 import com.google.auth.oauth2.UserCredentials;
+import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration.AccessTokenProviderCredentials;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration.AuthenticationType;
 import com.google.cloud.hadoop.util.testing.TestingAccessTokenProvider;
 import com.google.common.base.Suppliers;
@@ -53,6 +55,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.PrivilegedExceptionAction;
 import java.time.Instant;
 import java.util.Date;
 import java.util.HashMap;
@@ -320,6 +323,132 @@ public class HadoopCredentialsConfigurationTest {
     assertThat(
             HadoopCredentialsConfiguration.getImpersonationServiceAccount(configuration, "fs.gs"))
         .isEqualTo(Optional.empty());
+  }
+
+  @Test
+  public void getImpersonatedCredentials_downscopedAccessTokenProvider_throwsIOException() {
+    configuration.set(
+        "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
+    GoogleCredentials sourceCredentials =
+        new AccessTokenProviderCredentials(new DownscopedAccessTokenProvider());
+
+    IOException thrown =
+        assertThrows(
+            IOException.class,
+            () ->
+                HadoopCredentialsConfiguration.getImpersonatedCredentials(
+                    configuration, sourceCredentials, "fs.gs"));
+
+    assertThat(thrown).hasMessageThat().contains("DOWNSCOPED");
+    assertThat(thrown).hasMessageThat().contains("impersonation");
+  }
+
+  @Test
+  public void
+      getImpersonatedCredentials_downscopedProviderWithUserAndGroupImpersonation_throwsIOException()
+          throws Exception {
+    GoogleCredentials sourceCredentials =
+        new AccessTokenProviderCredentials(new DownscopedAccessTokenProvider());
+    UserGroupInformation testUser =
+        UserGroupInformation.createUserForTesting("test-user", new String[] {"test-group"});
+
+    testUser.doAs(
+        (PrivilegedExceptionAction<Void>)
+            () -> {
+              Configuration userConfig = new Configuration();
+              userConfig.set(
+                  "fs.gs.auth.impersonation.service.account.for.user.test-user",
+                  "user-sa@proj.iam.gserviceaccount.com");
+              IOException userException =
+                  assertThrows(
+                      IOException.class,
+                      () ->
+                          HadoopCredentialsConfiguration.getImpersonatedCredentials(
+                              userConfig, sourceCredentials, "fs.gs"));
+              assertThat(userException).hasMessageThat().contains("DOWNSCOPED");
+              assertThat(userException).hasMessageThat().contains("impersonation");
+
+              Configuration groupConfig = new Configuration();
+              groupConfig.set(
+                  "fs.gs.auth.impersonation.service.account.for.group.test-group",
+                  "group-sa@proj.iam.gserviceaccount.com");
+              IOException groupException =
+                  assertThrows(
+                      IOException.class,
+                      () ->
+                          HadoopCredentialsConfiguration.getImpersonatedCredentials(
+                              groupConfig, sourceCredentials, "fs.gs"));
+              assertThat(groupException).hasMessageThat().contains("DOWNSCOPED");
+              assertThat(groupException).hasMessageThat().contains("impersonation");
+              return null;
+            });
+  }
+
+  @Test
+  public void
+      getImpersonatedCredentials_downscopedProviderWithUnmatchedUserImpersonation_returnsNull()
+          throws Exception {
+    configuration.set(
+        "fs.gs.auth.impersonation.service.account.for.user.unmatched-test-user",
+        "user-sa@proj.iam.gserviceaccount.com");
+    GoogleCredentials sourceCredentials =
+        new AccessTokenProviderCredentials(new DownscopedAccessTokenProvider());
+    UserGroupInformation testUser =
+        UserGroupInformation.createUserForTesting("test-user", new String[0]);
+
+    GoogleCredentials result =
+        testUser.doAs(
+            (PrivilegedExceptionAction<GoogleCredentials>)
+                () ->
+                    HadoopCredentialsConfiguration.getImpersonatedCredentials(
+                        configuration, sourceCredentials, "fs.gs"));
+
+    assertThat(result).isNull();
+  }
+
+  @Test
+  public void getImpersonatedCredentials_genericAccessTokenProvider_returnsImpersonatedCredentials()
+      throws Exception {
+    configuration.set(
+        "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
+    GoogleCredentials sourceCredentials =
+        new AccessTokenProviderCredentials(new TestingAccessTokenProvider());
+
+    GoogleCredentials impersonated =
+        HadoopCredentialsConfiguration.getImpersonatedCredentials(
+            configuration, sourceCredentials, "fs.gs");
+
+    assertThat(impersonated).isInstanceOf(ImpersonatedCredentials.class);
+  }
+
+  private static final class DownscopedAccessTokenProvider implements AccessTokenProvider {
+
+    private Configuration config;
+
+    @Override
+    public AccessTokenType getAccessTokenType() {
+      return AccessTokenType.DOWNSCOPED;
+    }
+
+    @Override
+    public AccessToken getAccessToken() {
+      return new AccessToken("downscoped-access-token", Instant.now().plusSeconds(600));
+    }
+
+    @Override
+    public void refresh() {
+      // no-op
+    }
+
+    @Override
+    public void setConf(Configuration config) {
+      this.config = config;
+    }
+
+    @Override
+    public Configuration getConf() {
+      return config;
+    }
   }
 
   private static String getStringPath(String resource) {
