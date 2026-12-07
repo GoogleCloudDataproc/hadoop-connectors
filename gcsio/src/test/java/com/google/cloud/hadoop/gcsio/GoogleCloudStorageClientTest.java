@@ -18,8 +18,10 @@ package com.google.cloud.hadoop.gcsio;
 
 import static com.google.cloud.hadoop.gcsio.GoogleCloudStorageImpl.encodeMetadata;
 import static com.google.cloud.hadoop.gcsio.MockGoogleCloudStorageImplFactory.mockedGcsClientImpl;
+import static com.google.cloud.hadoop.gcsio.TrackingHttpRequestInitializer.getBucketStorageLayoutRequestString;
 import static com.google.cloud.hadoop.gcsio.integration.GoogleCloudStorageTest.BYTE_ARRAY_EQUIVALENCE;
 import static com.google.cloud.hadoop.gcsio.integration.GoogleCloudStorageTest.assertMapsEqual;
+import static com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.jsonDataResponse;
 import static com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.mockTransport;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
@@ -27,7 +29,9 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.api.client.testing.http.MockHttpTransport;
 import com.google.api.gax.retrying.RetrySettings;
+import com.google.api.services.storage.model.BucketStorageLayout;
 import com.google.cloud.hadoop.util.ErrorTypeExtractor.ErrorType;
+import com.google.cloud.hadoop.util.testing.FakeCredentials;
 import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageException;
 import com.google.cloud.storage.StorageOptions;
@@ -59,6 +63,7 @@ import io.grpc.StatusRuntimeException;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.time.Duration;
@@ -1469,5 +1474,71 @@ public class GoogleCloudStorageClientTest {
       gcs.open(TEST_RESOURCE_ID, readOptions);
     }
     assertEquals(1, mockStorage.getRequests().size());
+  }
+
+  @Test
+  public void isHnBucket_isolatedAcrossClientInstances() throws Exception {
+    BucketStorageLayout enabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(
+                new BucketStorageLayout.HierarchicalNamespace().setEnabled(true));
+    BucketStorageLayout disabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(
+                new BucketStorageLayout.HierarchicalNamespace().setEnabled(false));
+
+    TrackingHttpRequestInitializer customTracker =
+        new TrackingHttpRequestInitializer(/* replaceRequestParams= */ false);
+    TrackingHttpRequestInitializer defaultTracker =
+        new TrackingHttpRequestInitializer(/* replaceRequestParams= */ false);
+    GoogleCloudStorageOptions customOptions =
+        GoogleCloudStorageOptions.builder()
+            .setAppName("gcsio-unit-test")
+            .setProjectId("google.com:foo-project")
+            .setStorageRootUrl("https://custom-endpoint.example.com/")
+            .build();
+    GoogleCloudStorageOptions defaultOptions =
+        GoogleCloudStorageOptions.builder()
+            .setAppName("gcsio-unit-test")
+            .setProjectId("google.com:foo-project")
+            .build();
+
+    String bucketName = "isolated-client-bucket";
+    URI bucketUri = new URI("gs://" + bucketName);
+    try (FakeServer fakeServer = FakeServer.of(mockStorage)) {
+      Storage fakeGrpcStorage = fakeServer.getGrpcStorageOptions().getService();
+      GoogleCloudStorage gcsCustom =
+          GoogleCloudStorageClientImpl.builder()
+              .setOptions(customOptions)
+              .setCredentials(new FakeCredentials())
+              .setHttpTransport(mockTransport(jsonDataResponse(enabledLayout)))
+              .setHttpRequestInitializer(customTracker)
+              .setClientLibraryStorage(fakeGrpcStorage)
+              .build();
+      GoogleCloudStorage gcsDefault =
+          GoogleCloudStorageClientImpl.builder()
+              .setOptions(defaultOptions)
+              .setCredentials(new FakeCredentials())
+              .setHttpTransport(mockTransport(jsonDataResponse(disabledLayout)))
+              .setHttpRequestInitializer(defaultTracker)
+              .setClientLibraryStorage(fakeGrpcStorage)
+              .build();
+
+      assertThat(gcsCustom.isHnBucket(bucketUri)).isTrue();
+      assertThat(gcsCustom.isHnBucket(bucketUri)).isTrue();
+      assertThat(gcsDefault.isHnBucket(bucketUri)).isFalse();
+      assertThat(gcsDefault.isHnBucket(bucketUri)).isFalse();
+      assertThat(gcsCustom.isHnBucket(bucketUri)).isTrue();
+      gcsCustom.close();
+      gcsDefault.close();
+    }
+
+    assertThat(customTracker.getAllRequestStrings())
+        .containsExactly(
+            "GET:https://custom-endpoint.example.com/storage/v1/b/" + bucketName + "/storageLayout")
+        .inOrder();
+    assertThat(defaultTracker.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
   }
 }

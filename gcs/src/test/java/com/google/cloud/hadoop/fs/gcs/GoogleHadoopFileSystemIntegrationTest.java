@@ -2566,7 +2566,8 @@ public abstract class GoogleHadoopFileSystemIntegrationTest extends GoogleHadoop
     GoogleHadoopFileSystem myghfs = new GoogleHadoopFileSystem();
     myghfs.initialize(subdirPath.toUri(), config);
 
-    // Warm the static HNS cache to prevent the check from occurring during measured operations
+    // Warm the per-instance HNS cache to prevent the check from occurring during measured
+    // operations
     myghfs.getGcsFs().getGcs().isHnBucket(subdirPath.toUri());
 
     GhfsGlobalStorageStatistics stats = myghfs.getGlobalGcsStorageStatistics();
@@ -2754,7 +2755,8 @@ public abstract class GoogleHadoopFileSystemIntegrationTest extends GoogleHadoop
     GoogleHadoopFileSystem myghfs = new GoogleHadoopFileSystem();
     myghfs.initialize(subdirPath.toUri(), config);
 
-    // Warm the static HNS cache to prevent the check from occurring during measured operations
+    // Warm the per-instance HNS cache to prevent the check from occurring during measured
+    // operations
     myghfs.getGcsFs().getGcs().isHnBucket(subdirPath.toUri());
 
     GhfsThreadLocalStatistics stats =
@@ -2779,12 +2781,6 @@ public abstract class GoogleHadoopFileSystemIntegrationTest extends GoogleHadoop
 
     Path parentPath = ghfsHelper.castAsHadoopPath(getTempFilePath());
 
-    // Warm the static HNS cache to prevent the check from occurring during measured operations
-    try (GoogleHadoopFileSystem warmupFs = new GoogleHadoopFileSystem()) {
-      warmupFs.initialize(parentPath.toUri(), config);
-      warmupFs.getGcsFs().getGcs().isHnBucket(parentPath.toUri());
-    }
-
     GhfsThreadLocalStatistics stats =
         (GhfsThreadLocalStatistics)
             GlobalStorageStatistics.INSTANCE.get(GhfsThreadLocalStatistics.NAME);
@@ -2796,6 +2792,9 @@ public abstract class GoogleHadoopFileSystemIntegrationTest extends GoogleHadoop
               try (GoogleHadoopFileSystem myghfs = new GoogleHadoopFileSystem()) {
                 Path subdirPath = new Path(parentPath, "foo-subdir" + i);
                 myghfs.initialize(subdirPath.toUri(), config);
+                // Warm the per-instance HNS cache to prevent the check from occurring during
+                // measured operations
+                myghfs.getGcsFs().getGcs().isHnBucket(subdirPath.toUri());
                 runTest(subdirPath, myghfs, stats, /* allowExtraGcsApiCalls= */ true);
               } catch (IOException e) {
                 throw new RuntimeException(e);

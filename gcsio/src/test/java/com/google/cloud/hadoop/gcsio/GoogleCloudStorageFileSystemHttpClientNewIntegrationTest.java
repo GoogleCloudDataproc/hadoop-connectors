@@ -60,7 +60,6 @@ public class GoogleCloudStorageFileSystemHttpClientNewIntegrationTest
 
     gcsfsIHelper = new GoogleCloudStorageFileSystemIntegrationHelper(gcsfs);
     gcsfsIHelper.beforeAllTests();
-    warmHnBucketCache();
   }
 
   @AfterClass
@@ -73,13 +72,15 @@ public class GoogleCloudStorageFileSystemHttpClientNewIntegrationTest
 
   protected GoogleCloudStorageFileSystem newGcsFs(GoogleCloudStorageFileSystemOptions gcsfsOptions)
       throws IOException {
-    return new GoogleCloudStorageFileSystemImpl(
-        options ->
-            GoogleCloudStorageImpl.builder()
-                .setOptions(options)
-                .setCredentials(httpRequestsInitializer.getCredentials())
-                .setHttpRequestInitializer(gcsRequestsTracker)
-                .build(),
-        gcsfsOptions);
+    GoogleCloudStorageFileSystem fs =
+        new GoogleCloudStorageFileSystemImpl(
+            options ->
+                GoogleCloudStorageImpl.builder()
+                    .setOptions(options)
+                    .setCredentials(httpRequestsInitializer.getCredentials())
+                    .setHttpRequestInitializer(gcsRequestsTracker)
+                    .build(),
+            gcsfsOptions);
+    return warmHnBucketCacheAndResetTracker(fs);
   }
 }

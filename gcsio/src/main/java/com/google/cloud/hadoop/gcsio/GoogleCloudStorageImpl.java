@@ -147,7 +147,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
           .setEnsureEmptyObjectsMetadataMatch(false)
           .build();
 
-  private static Cache<String, Boolean> cache =
+  private final Cache<String, Boolean> hnBucketCache =
       CacheBuilder.newBuilder().expireAfterWrite(10, TimeUnit.MINUTES).build();
 
   // Object field that are used in GoogleCloudStorageItemInfo
@@ -2471,6 +2471,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
       this.storageControlClient.close();
       this.storageControlClient = null;
     }
+    hnBucketCache.invalidateAll();
   }
 
   /**
@@ -2616,7 +2617,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
   @Override
   public boolean isHnBucket(URI src) throws IOException {
     String bucketName = src.getAuthority();
-    Boolean isEnabled = cache.getIfPresent(bucketName);
+    Boolean isEnabled = hnBucketCache.getIfPresent(bucketName);
     if (isEnabled != null) {
       return isEnabled;
     }
@@ -2631,7 +2632,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
 
       logger.atInfo().log("Checking if %s is HN enabled returned %s", src, result);
 
-      cache.put(bucketName, result);
+      hnBucketCache.put(bucketName, result);
 
       return result;
     }

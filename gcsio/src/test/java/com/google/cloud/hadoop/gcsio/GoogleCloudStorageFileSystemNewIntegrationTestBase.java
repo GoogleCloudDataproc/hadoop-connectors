@@ -63,16 +63,32 @@ public abstract class GoogleCloudStorageFileSystemNewIntegrationTestBase {
   protected static GoogleCloudStorageFileSystemIntegrationHelper gcsfsIHelper;
 
   /**
-   * Warms the static HNS cache for the shared test buckets, so that the request strings tracked by
-   * each test do not depend on which test happens to trigger the lookup first.
+   * Warms the per-instance HNS cache for the shared test buckets on the given filesystem, so that
+   * the request strings tracked by each test do not include the initial storageLayout lookup.
    */
-  protected static void warmHnBucketCache() throws IOException {
-    GoogleCloudStorage gcs = gcsfsIHelper.gcsfs.getGcs();
+  protected static void warmHnBucketCache(GoogleCloudStorageFileSystem fs) throws IOException {
+    GoogleCloudStorage gcs = fs.getGcs();
     for (String bucketName :
         List.of(gcsfsIHelper.sharedBucketName1, gcsfsIHelper.sharedBucketName2)) {
       gcs.isHnBucket(
           UriPaths.fromStringPathComponents(
               bucketName, /* objectName= */ null, /* allowEmptyObjectName= */ true));
+    }
+  }
+
+  protected GoogleCloudStorageFileSystem warmHnBucketCacheAndResetTracker(
+      GoogleCloudStorageFileSystem fs) throws IOException {
+    try {
+      warmHnBucketCache(fs);
+      gcsRequestsTracker.reset();
+      return fs;
+    } catch (Throwable t) {
+      try {
+        fs.close();
+      } catch (Throwable closeFailure) {
+        t.addSuppressed(closeFailure);
+      }
+      throw t;
     }
   }
 

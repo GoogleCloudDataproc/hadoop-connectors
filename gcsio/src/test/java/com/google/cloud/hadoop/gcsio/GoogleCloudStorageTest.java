@@ -2534,6 +2534,132 @@ public class GoogleCloudStorageTest {
   }
 
   @Test
+  public void testIsHnBucket_isolatedAcrossDifferentEndpoints() throws Exception {
+    BucketStorageLayout enabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    BucketStorageLayout disabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(false));
+
+    TrackingHttpRequestInitializer customEndpointTracker =
+        new TrackingHttpRequestInitializer(/* replaceRequestParams= */ false);
+    GoogleCloudStorageOptions customEndpointOptions =
+        GCS_OPTIONS.toBuilder().setStorageRootUrl("https://custom-endpoint.example.com/").build();
+    GoogleCloudStorage gcsCustomEndpoint =
+        mockedGcsImpl(
+            customEndpointOptions,
+            mockTransport(jsonDataResponse(enabledLayout)),
+            customEndpointTracker);
+    GoogleCloudStorage gcsDefaultEndpoint =
+        mockedGcsImpl(
+            GCS_OPTIONS,
+            mockTransport(jsonDataResponse(disabledLayout)),
+            trackingRequestInitializerWithRetries);
+
+    String bucketName = "isolated-endpoint-bucket";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    assertThat(gcsCustomEndpoint.isHnBucket(bucketUri)).isTrue();
+    assertThat(gcsCustomEndpoint.isHnBucket(bucketUri)).isTrue();
+    assertThat(customEndpointTracker.getAllRequestStrings())
+        .containsExactly(
+            "GET:https://custom-endpoint.example.com/storage/v1/b/" + bucketName + "/storageLayout")
+        .inOrder();
+
+    assertThat(gcsDefaultEndpoint.isHnBucket(bucketUri)).isFalse();
+    assertThat(gcsDefaultEndpoint.isHnBucket(bucketUri)).isFalse();
+    assertThat(gcsCustomEndpoint.isHnBucket(bucketUri)).isTrue();
+    assertThat(customEndpointTracker.getAllRequestStrings()).hasSize(1);
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
+  public void testIsHnBucket_isolatedAcrossDifferentUniverseDomains() throws Exception {
+    BucketStorageLayout enabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    BucketStorageLayout disabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(false));
+
+    TrackingHttpRequestInitializer universeTracker =
+        new TrackingHttpRequestInitializer(/* replaceRequestParams= */ false);
+    GoogleCloudStorageOptions partnerUniverseOptions =
+        GCS_OPTIONS.toBuilder().setUniverseDomain("partner-universe.example").build();
+    GoogleCloudStorage gcsPartnerUniverse =
+        mockedGcsImpl(
+            partnerUniverseOptions,
+            mockTransport(jsonDataResponse(enabledLayout)),
+            universeTracker);
+    GoogleCloudStorage gcsDefaultUniverse =
+        mockedGcsImpl(
+            GCS_OPTIONS,
+            mockTransport(jsonDataResponse(disabledLayout)),
+            trackingRequestInitializerWithRetries);
+
+    String bucketName = "isolated-universe-bucket";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    assertThat(gcsPartnerUniverse.isHnBucket(bucketUri)).isTrue();
+    assertThat(gcsPartnerUniverse.isHnBucket(bucketUri)).isTrue();
+    assertThat(universeTracker.getAllRequestStrings())
+        .containsExactly(
+            "GET:https://storage.partner-universe.example/storage/v1/b/"
+                + bucketName
+                + "/storageLayout")
+        .inOrder();
+
+    assertThat(gcsDefaultUniverse.isHnBucket(bucketUri)).isFalse();
+    assertThat(gcsDefaultUniverse.isHnBucket(bucketUri)).isFalse();
+    assertThat(gcsPartnerUniverse.isHnBucket(bucketUri)).isTrue();
+    assertThat(universeTracker.getAllRequestStrings()).hasSize(1);
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
+  public void testIsHnBucket_isolatedAcrossSeparateInstances() throws Exception {
+    BucketStorageLayout enabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    BucketStorageLayout disabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(false));
+
+    TrackingHttpRequestInitializer firstInstanceTracker =
+        new TrackingHttpRequestInitializer(/* replaceRequestParams= */ false);
+    GoogleCloudStorage gcsFirst =
+        mockedGcsImpl(
+            GCS_OPTIONS, mockTransport(jsonDataResponse(enabledLayout)), firstInstanceTracker);
+    GoogleCloudStorage gcsSecond =
+        mockedGcsImpl(
+            GCS_OPTIONS,
+            mockTransport(jsonDataResponse(disabledLayout)),
+            trackingRequestInitializerWithRetries);
+
+    String bucketName = "isolated-default-bucket";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    assertThat(gcsFirst.isHnBucket(bucketUri)).isTrue();
+    assertThat(gcsFirst.isHnBucket(bucketUri)).isTrue();
+    assertThat(firstInstanceTracker.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+
+    assertThat(gcsSecond.isHnBucket(bucketUri)).isFalse();
+    assertThat(gcsSecond.isHnBucket(bucketUri)).isFalse();
+    assertThat(gcsFirst.isHnBucket(bucketUri)).isTrue();
+    assertThat(firstInstanceTracker.getAllRequestStrings()).hasSize(1);
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
   public void listObjectInfo_objects() throws IOException {
     String prefix = "foo/bar/baz/";
 
