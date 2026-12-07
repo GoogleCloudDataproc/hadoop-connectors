@@ -166,6 +166,7 @@ public class HttpTransportFactory {
    * @param proxyAuth Optional HTTP proxy credentials to authenticate with the transport proxy.
    * @param readTimeout Optional socket read timeout to apply immediately on all HTTP requests.
    * @return The resulting HttpTransport.
+   * @throws IllegalArgumentException If the proxy URI is invalid or uses an unsupported scheme.
    * @throws IOException If there is an issue connecting to Google's certification server.
    * @throws GeneralSecurityException If there is a security issue with the keystore.
    */
@@ -188,6 +189,7 @@ public class HttpTransportFactory {
    * @param useSystemDefaultTrustStore When {@code true}, validate TLS certificates against the
    *     JVM's default trust store instead of Google's bundled certificate trust store.
    * @return The resulting HttpTransport.
+   * @throws IllegalArgumentException If the proxy URI is invalid or uses an unsupported scheme.
    * @throws IOException If there is an issue connecting to Google's certification server.
    * @throws GeneralSecurityException If there is a security issue with the keystore.
    */
@@ -200,6 +202,8 @@ public class HttpTransportFactory {
     checkArgument(
         proxyUri != null || proxyAuth == null,
         "if proxyUri is null than proxyAuth should be null too");
+    NetHttpTransport transport =
+        createNetHttpTransportBuilder(proxyUri, readTimeout, useSystemDefaultTrustStore).build();
 
     if (proxyAuth != null) {
       // Enable "Basic" authentication on JDK 8+
@@ -218,7 +222,7 @@ public class HttpTransportFactory {
             }
           });
     }
-    return createNetHttpTransportBuilder(proxyUri, readTimeout, useSystemDefaultTrustStore).build();
+    return transport;
   }
 
   @VisibleForTesting
@@ -233,6 +237,7 @@ public class HttpTransportFactory {
   static NetHttpTransport.Builder createNetHttpTransportBuilder(
       @Nullable URI proxyUri, @Nullable Duration readTimeout, boolean useSystemDefaultTrustStore)
       throws IOException, GeneralSecurityException {
+    validateProxyUri(proxyUri);
     // Default Google endpoints pin to Google's bundled certificate trust store. Custom endpoints
     // (e.g. Trusted Partner Cloud / non-default universe domains) use a CA that is not part of that
     // bundle, so fall back to the JVM's default trust store for them.
@@ -256,7 +261,7 @@ public class HttpTransportFactory {
   /**
    * Parse an HTTP proxy from a String address.
    *
-   * @param proxyAddress The address of the proxy of the form (https?://)HOST:PORT.
+   * @param proxyAddress The address of the proxy of the form (http://)HOST:PORT.
    * @return The URI of the proxy.
    * @throws IllegalArgumentException If the address is invalid.
    */
@@ -265,28 +270,90 @@ public class HttpTransportFactory {
     if (isNullOrEmpty(proxyAddress)) {
       return null;
     }
-    String uriString = (proxyAddress.contains("//") ? "" : "//") + proxyAddress;
+    boolean addedLeadingSlashes = !proxyAddress.contains("//");
+    String uriString = (addedLeadingSlashes ? "//" : "") + proxyAddress;
     try {
       URI uri = new URI(uriString);
+      String safeProxyUri = formatProxyUriForError(uri);
+      if (addedLeadingSlashes && safeProxyUri.startsWith("//")) {
+        safeProxyUri = safeProxyUri.substring(2);
+      }
       String scheme = uri.getScheme();
       String host = uri.getHost();
       int port = uri.getPort();
-      checkArgument(
-          isNullOrEmpty(scheme) || scheme.matches("https?"),
-          "HTTP proxy address '%s' has invalid scheme '%s'.",
-          proxyAddress,
-          scheme);
-      checkArgument(!isNullOrEmpty(host), "Proxy address '%s' has no host.", proxyAddress);
-      checkArgument(port != -1, "Proxy address '%s' has no port.", proxyAddress);
+      validateProxyScheme(scheme, safeProxyUri);
+      checkArgument(!isNullOrEmpty(host), "Proxy address '%s' has no host.", safeProxyUri);
+      checkArgument(port != -1, "Proxy address '%s' has no port.", safeProxyUri);
       checkArgument(
           uri.equals(new URI(scheme, null, host, port, null, null, null)),
           "Invalid proxy address '%s'.",
-          proxyAddress);
+          safeProxyUri);
       return uri;
     } catch (URISyntaxException e) {
       throw new IllegalArgumentException(
-          String.format("Invalid proxy address '%s'.", proxyAddress), e);
+          String.format("Invalid proxy address '%s'.", redactProxyAddressForError(proxyAddress)),
+          e);
     }
+  }
+
+  private static void validateProxyUri(@Nullable URI proxyUri) {
+    if (proxyUri == null) {
+      return;
+    }
+    String safeProxyUri = formatProxyUriForError(proxyUri);
+    validateProxyScheme(proxyUri.getScheme(), safeProxyUri);
+    checkArgument(
+        !isNullOrEmpty(proxyUri.getHost()), "Proxy address '%s' has no host.", safeProxyUri);
+    checkArgument(proxyUri.getPort() != -1, "Proxy address '%s' has no port.", safeProxyUri);
+  }
+
+  private static String redactProxyAddressForError(String proxyAddress) {
+    return proxyAddress.contains("@") ? "<redacted>" : proxyAddress;
+  }
+
+  private static String formatProxyUriForError(URI proxyUri) {
+    boolean hasUserInfo = proxyUri.getRawUserInfo() != null;
+    boolean hasAuthorityAt =
+        proxyUri.getRawAuthority() != null && proxyUri.getRawAuthority().contains("@");
+    boolean hasOpaqueAt =
+        proxyUri.isOpaque()
+            && proxyUri.getRawSchemeSpecificPart() != null
+            && proxyUri.getRawSchemeSpecificPart().contains("@");
+    if (!hasUserInfo && !hasAuthorityAt && !hasOpaqueAt) {
+      return proxyUri.toString();
+    }
+    if (hasUserInfo) {
+      try {
+        return new URI(
+                proxyUri.getScheme(),
+                /* userInfo= */ null,
+                proxyUri.getHost(),
+                proxyUri.getPort(),
+                proxyUri.getPath(),
+                proxyUri.getQuery(),
+                proxyUri.getFragment())
+            .toString();
+      } catch (URISyntaxException ignored) {
+        // Fall through to redacted placeholder below.
+      }
+    }
+    String scheme = proxyUri.getScheme();
+    return scheme != null ? String.format("%s://<redacted>", scheme) : "<redacted>";
+  }
+
+  private static void validateProxyScheme(@Nullable String scheme, Object proxyTarget) {
+    if (isNullOrEmpty(scheme)) {
+      return;
+    }
+    checkArgument(
+        !"https".equalsIgnoreCase(scheme),
+        "HTTPS proxy address '%s' is not supported; only HTTP proxies are supported.",
+        proxyTarget);
+    checkArgument(
+        "http".equalsIgnoreCase(scheme),
+        "HTTP proxy address '%s' has invalid scheme '%s'.",
+        proxyTarget,
+        scheme);
   }
 
   /** Wrapper class to have socketKeepAlive property while creating the socket */

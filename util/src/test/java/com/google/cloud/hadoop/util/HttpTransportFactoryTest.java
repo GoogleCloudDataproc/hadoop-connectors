@@ -17,14 +17,18 @@
 package com.google.cloud.hadoop.util;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 
+import com.google.api.client.http.HttpTransport;
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.cloud.hadoop.util.HttpTransportFactory.CustomSslSocketFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.net.Authenticator;
 import java.net.InetAddress;
+import java.net.PasswordAuthentication;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -60,11 +64,168 @@ public class HttpTransportFactoryTest {
   }
 
   @Test
-  public void testParseProxyAddressHttps() throws Exception {
-    String address = "https://foo-host:1234";
-    URI expectedUri = getURI("https", "foo-host", 1234);
-    URI uri = HttpTransportFactory.parseProxyAddress(address);
-    assertThat(uri).isEqualTo(expectedUri);
+  public void testParseProxyAddressHttps() {
+    for (String address :
+        new String[] {
+          "https://foo-host:1234",
+          "HTTPS://foo-host:1234",
+          "https://user:secret@foo-host:1234",
+          "https://user:secret@proxy_host:1234"
+        }) {
+      IllegalArgumentException thrown =
+          assertThrows(
+              address,
+              IllegalArgumentException.class,
+              () -> HttpTransportFactory.parseProxyAddress(address));
+      assertThat(thrown).hasMessageThat().contains("HTTPS proxy address");
+      assertThat(thrown).hasMessageThat().contains("not supported");
+      assertThat(thrown).hasMessageThat().doesNotContain("user");
+      assertThat(thrown).hasMessageThat().doesNotContain("secret");
+    }
+  }
+
+  @Test
+  public void parseProxyAddress_acceptsUppercaseHttpScheme() throws Exception {
+    URI uri = HttpTransportFactory.parseProxyAddress("HTTP://127.0.0.1:1234");
+    assertThat(uri).isEqualTo(getURI("HTTP", "127.0.0.1", 1234));
+
+    HttpTransport transport =
+        HttpTransportFactory.createHttpTransport(
+            "HTTP://127.0.0.1:1234",
+            /* proxyUsername= */ null,
+            /* proxyPassword= */ null,
+            /* readTimeout= */ null,
+            /* useSystemDefaultTrustStore= */ true);
+    assertThat(transport).isInstanceOf(NetHttpTransport.class);
+  }
+
+  @Test
+  public void createHttpTransport_rejectsHttpsProxyAddress() {
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                HttpTransportFactory.createHttpTransport(
+                    "https://foo-host:1234", /* proxyUsername= */ null, /* proxyPassword= */ null));
+    assertThat(thrown).hasMessageThat().contains("HTTPS proxy address");
+  }
+
+  @Test
+  public void createNetHttpTransport_rejectsHttpsProxyUri() {
+    IllegalArgumentException thrown =
+        assertCreateNetHttpTransportRejectsWithoutGlobalMutation(
+            URI.create("https://127.0.0.1:1234"));
+    assertThat(thrown).hasMessageThat().contains("HTTPS proxy address");
+  }
+
+  @Test
+  public void createNetHttpTransport_outOfRangePort_doesNotMutateGlobalState() {
+    assertCreateNetHttpTransportRejectsWithoutGlobalMutation(URI.create("http://127.0.0.1:70000"));
+  }
+
+  @Test
+  public void createNetHttpTransportBuilder_rejectsHttpsProxyUri() {
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                HttpTransportFactory.createNetHttpTransportBuilder(
+                    URI.create("https://127.0.0.1:1234"),
+                    /* readTimeout= */ null,
+                    /* useSystemDefaultTrustStore= */ true));
+    assertThat(thrown).hasMessageThat().contains("HTTPS proxy address");
+  }
+
+  @Test
+  public void createNetHttpTransportAndBuilder_rejectInvalidProxyUris() {
+    String[][] cases = {
+      {
+        "HTTPS://127.0.0.1:1234",
+        "HTTPS proxy address 'HTTPS://127.0.0.1:1234' is not supported; "
+            + "only HTTP proxies are supported."
+      },
+      {
+        "https://user:secret@127.0.0.1:1234",
+        "HTTPS proxy address 'https://127.0.0.1:1234' is not supported; "
+            + "only HTTP proxies are supported."
+      },
+      {
+        "https://user:secret@proxy_host:1234",
+        "HTTPS proxy address 'https://<redacted>' is not supported; "
+            + "only HTTP proxies are supported."
+      },
+      {
+        "https:user:secret@127.0.0.1:1234",
+        "HTTPS proxy address 'https://<redacted>' is not supported; "
+            + "only HTTP proxies are supported."
+      },
+      {
+        "socks5://127.0.0.1:1234",
+        "HTTP proxy address 'socks5://127.0.0.1:1234' has invalid scheme 'socks5'."
+      },
+      {"http:///path", "Proxy address 'http:///path' has no host."},
+      {"http://127.0.0.1", "Proxy address 'http://127.0.0.1' has no port."}
+    };
+
+    for (String[] testCase : cases) {
+      URI proxyUri = URI.create(testCase[0]);
+      String expectedMessage = testCase[1];
+
+      IllegalArgumentException transportThrown =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  HttpTransportFactory.createNetHttpTransport(
+                      proxyUri,
+                      /* proxyAuth= */ null,
+                      /* readTimeout= */ null,
+                      /* useSystemDefaultTrustStore= */ true));
+      assertWithMessage("proxyUri=%s", proxyUri)
+          .that(transportThrown)
+          .hasMessageThat()
+          .isEqualTo(expectedMessage);
+
+      IllegalArgumentException builderThrown =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  HttpTransportFactory.createNetHttpTransportBuilder(
+                      proxyUri, /* readTimeout= */ null, /* useSystemDefaultTrustStore= */ true));
+      assertWithMessage("proxyUri=%s", proxyUri)
+          .that(builderThrown)
+          .hasMessageThat()
+          .isEqualTo(expectedMessage);
+    }
+  }
+
+  private static IllegalArgumentException assertCreateNetHttpTransportRejectsWithoutGlobalMutation(
+      URI proxyUri) {
+    String originalDisabledSchemes = System.getProperty("jdk.http.auth.tunneling.disabledSchemes");
+    Authenticator originalAuthenticator = Authenticator.getDefault();
+    Authenticator sentinelAuthenticator = new Authenticator() {};
+    try {
+      System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "Basic");
+      Authenticator.setDefault(sentinelAuthenticator);
+      IllegalArgumentException thrown =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  HttpTransportFactory.createNetHttpTransport(
+                      proxyUri,
+                      new PasswordAuthentication("user", "pass".toCharArray()),
+                      /* readTimeout= */ null,
+                      /* useSystemDefaultTrustStore= */ true));
+      assertThat(System.getProperty("jdk.http.auth.tunneling.disabledSchemes")).isEqualTo("Basic");
+      assertThat(Authenticator.getDefault()).isSameInstanceAs(sentinelAuthenticator);
+      return thrown;
+    } finally {
+      Authenticator.setDefault(originalAuthenticator);
+      if (originalDisabledSchemes == null) {
+        System.clearProperty("jdk.http.auth.tunneling.disabledSchemes");
+      } else {
+        System.setProperty("jdk.http.auth.tunneling.disabledSchemes", originalDisabledSchemes);
+      }
+    }
   }
 
   @Test
@@ -109,6 +270,13 @@ public class HttpTransportFactoryTest {
     assertThat(thrown)
         .hasMessageThat()
         .contains("Invalid proxy address 'foo-host-with-illegal-char^:1234'.");
+
+    IllegalArgumentException redactedThrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> HttpTransportFactory.parseProxyAddress("https://user:secret@bad^host:1234"));
+    assertThat(redactedThrown).hasMessageThat().doesNotContain("user");
+    assertThat(redactedThrown).hasMessageThat().doesNotContain("secret");
   }
 
   @Test

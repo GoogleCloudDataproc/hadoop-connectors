@@ -517,6 +517,51 @@ public class AnalyticsCoreConfigMapperTest {
   }
 
   @Test
+  public void mapConfigs_proxyAddress_rejectsHttpsAndInvalidSchemesAndMapsHttp() {
+    String[][] invalidCases = {
+      {"https://proxy-host:1234", "HTTPS proxy address"},
+      {"HTTPS://proxy-host:1234", "HTTPS proxy address"},
+      {"  https://proxy-host:1234  ", "HTTPS proxy address"},
+      {"https://user:secret@proxy-host:1234", "HTTPS proxy address"},
+      {"https://user:secret@proxy_host:1234", "HTTPS proxy address"},
+      {"socks5://proxy-host:1234", "invalid scheme"}
+    };
+    for (String[] testCase : invalidCases) {
+      String invalid = testCase[0];
+      String expectedMessageSubstring = testCase[1];
+      Configuration config = new Configuration(/* loadDefaults= */ false);
+      config.set("fs.gs.proxy.address", invalid);
+
+      IllegalArgumentException thrown =
+          assertThrows(
+              "proxyAddress=" + invalid,
+              IllegalArgumentException.class,
+              () -> AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs."));
+      assertThat(thrown).hasMessageThat().contains(expectedMessageSubstring);
+      assertThat(thrown).hasMessageThat().doesNotContain("secret");
+    }
+
+    String[][] validCases = {
+      {"proxy-host:1234", "proxy-host:1234"},
+      {"http://proxy-host:1234", "http://proxy-host:1234"},
+      {"  http://proxy-host:1234  ", "http://proxy-host:1234"}
+    };
+    for (String[] testCase : validCases) {
+      Configuration config = new Configuration(/* loadDefaults= */ false);
+      config.set("fs.gs.proxy.address", testCase[0]);
+
+      Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+      assertThat(mapped)
+          .containsEntry("fs.gs." + AnalyticsCoreConfigMapper.PROXY_ADDRESS_KEY, testCase[1]);
+    }
+
+    Configuration blankConfig = new Configuration(/* loadDefaults= */ false);
+    blankConfig.set("fs.gs.proxy.address", "   ");
+    assertThat(AnalyticsCoreConfigMapper.mapConfigs(blankConfig, "fs.gs."))
+        .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.PROXY_ADDRESS_KEY);
+  }
+
+  @Test
   public void mapConfigs_resolvesProxyPasswordFromCredentialProvider() throws Exception {
     Configuration config = new Configuration();
     config.set(
