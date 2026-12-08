@@ -546,20 +546,18 @@ public class HttpTransportFactoryTest {
   public void getOrCreateProxyAuthenticator_rejectsInvalidUriAndNonMatchingChallenges()
       throws Exception {
     PasswordAuthentication auth = new PasswordAuthentication("user", "pass".toCharArray());
+    URI missingHostUri = new URI("http:///path");
+    URI missingPortUri = new URI("http://proxy.invalid");
     assertThat(
             assertThrows(
                 IllegalArgumentException.class,
-                () ->
-                    HttpTransportFactory.getOrCreateProxyAuthenticator(
-                        new URI("http:///path"), auth)))
+                () -> HttpTransportFactory.getOrCreateProxyAuthenticator(missingHostUri, auth)))
         .hasMessageThat()
         .contains("has no host");
     assertThat(
             assertThrows(
                 IllegalArgumentException.class,
-                () ->
-                    HttpTransportFactory.getOrCreateProxyAuthenticator(
-                        new URI("http://proxy.invalid"), auth)))
+                () -> HttpTransportFactory.getOrCreateProxyAuthenticator(missingPortUri, auth)))
         .hasMessageThat()
         .contains("has no port");
 
