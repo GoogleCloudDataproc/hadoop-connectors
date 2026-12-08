@@ -2616,7 +2616,9 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
 
   @Override
   public boolean isHnBucket(URI src) throws IOException {
+    checkNotNull(src, "src must not be null");
     String bucketName = src.getAuthority();
+    checkArgument(!isNullOrEmpty(bucketName), "bucketName must not be null or empty");
     Boolean isEnabled = hnBucketCache.getIfPresent(bucketName);
     if (isEnabled != null) {
       return isEnabled;

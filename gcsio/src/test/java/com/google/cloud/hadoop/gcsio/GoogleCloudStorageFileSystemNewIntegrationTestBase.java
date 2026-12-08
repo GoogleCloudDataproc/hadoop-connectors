@@ -82,13 +82,13 @@ public abstract class GoogleCloudStorageFileSystemNewIntegrationTestBase {
       warmHnBucketCache(fs);
       gcsRequestsTracker.reset();
       return fs;
-    } catch (Throwable t) {
+    } catch (Exception e) {
       try {
         fs.close();
-      } catch (Throwable closeFailure) {
-        t.addSuppressed(closeFailure);
+      } catch (Exception closeFailure) {
+        e.addSuppressed(closeFailure);
       }
-      throw t;
+      throw e;
     }
   }
 
