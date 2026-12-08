@@ -707,7 +707,7 @@ public class GoogleCloudStorageClientTest {
     }
 
     // First request is getObject (getWriteGeneration), second is compose
-    assertEquals(2, mockStorage.getRequests().size());
+    assertThat(mockStorage.getRequests()).hasSize(2);
 
     ComposeObjectRequest actualRequest = (ComposeObjectRequest) mockStorage.getRequests().get(1);
     assertThat(actualRequest.hasIfGenerationMatch()).isTrue();
@@ -733,7 +733,7 @@ public class GoogleCloudStorageClientTest {
     }
 
     // First request is getObject (getWriteGeneration), second is compose
-    assertEquals(2, mockStorage.getRequests().size());
+    assertThat(mockStorage.getRequests()).hasSize(2);
 
     ComposeObjectRequest actualRequest = (ComposeObjectRequest) mockStorage.getRequests().get(1);
     assertThat(actualRequest.hasIfGenerationMatch()).isTrue();
@@ -761,7 +761,7 @@ public class GoogleCloudStorageClientTest {
     }
 
     // First request is getObject (getWriteGeneration), second is compose
-    assertEquals(2, mockStorage.getRequests().size());
+    assertThat(mockStorage.getRequests()).hasSize(2);
 
     ComposeObjectRequest actualRequest = (ComposeObjectRequest) mockStorage.getRequests().get(1);
     assertThat(actualRequest.hasIfGenerationMatch()).isTrue();
