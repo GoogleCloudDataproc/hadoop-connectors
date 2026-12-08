@@ -309,22 +309,22 @@ public class GoogleHadoopFSInputStreamTest {
     when(mockGhfs.createAnalyticsCoreInputStream(any(GcsFileInfo.class)))
         .thenReturn(mockAnalyticsInputStream);
 
-    GoogleHadoopFSInputStream streamFromPath =
-        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
-    GoogleHadoopFSInputStream streamFromFileInfo =
-        GoogleHadoopFSInputStream.create(mockGhfs, fileInfoWithoutResourceGen, statistics);
-
-    assertThat(streamFromPath).isNotNull();
-    assertThat(streamFromFileInfo).isNotNull();
-    verify(mockGcsFs).getFileInfoObject(gcsPath);
-    ArgumentCaptor<GcsFileInfo> gcsFileInfoCaptor = ArgumentCaptor.forClass(GcsFileInfo.class);
-    verify(mockGhfs, times(2)).createAnalyticsCoreInputStream(gcsFileInfoCaptor.capture());
-    for (GcsFileInfo captured : gcsFileInfoCaptor.getAllValues()) {
-      assertThat(captured.getItemInfo().getContentGeneration()).isEqualTo(Optional.of(42L));
-      assertThat(captured.getItemInfo().getItemId().getContentGeneration())
-          .isEqualTo(Optional.of(42L));
+    try (GoogleHadoopFSInputStream streamFromPath =
+            GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+        GoogleHadoopFSInputStream streamFromFileInfo =
+            GoogleHadoopFSInputStream.create(mockGhfs, fileInfoWithoutResourceGen, statistics)) {
+      assertThat(streamFromPath).isNotNull();
+      assertThat(streamFromFileInfo).isNotNull();
+      verify(mockGcsFs).getFileInfoObject(gcsPath);
+      ArgumentCaptor<GcsFileInfo> gcsFileInfoCaptor = ArgumentCaptor.forClass(GcsFileInfo.class);
+      verify(mockGhfs, times(2)).createAnalyticsCoreInputStream(gcsFileInfoCaptor.capture());
+      for (GcsFileInfo captured : gcsFileInfoCaptor.getAllValues()) {
+        assertThat(captured.getItemInfo().getContentGeneration()).isEqualTo(Optional.of(42L));
+        assertThat(captured.getItemInfo().getItemId().getContentGeneration())
+            .isEqualTo(Optional.of(42L));
+      }
+      verify(mockGhfs, never()).createAnalyticsCoreInputStream(any(GcsItemId.class));
     }
-    verify(mockGhfs, never()).createAnalyticsCoreInputStream(any(GcsItemId.class));
   }
 
   @Test
@@ -347,16 +347,16 @@ public class GoogleHadoopFSInputStreamTest {
     when(mockGhfs.createAnalyticsCoreInputStream(any(GcsFileInfo.class)))
         .thenReturn(mockAnalyticsInputStream);
 
-    GoogleHadoopFSInputStream inputStream =
-        GoogleHadoopFSInputStream.create(mockGhfs, fileInfoWithoutGeneration, statistics);
-
-    assertThat(inputStream).isNotNull();
-    ArgumentCaptor<GcsFileInfo> gcsFileInfoCaptor = ArgumentCaptor.forClass(GcsFileInfo.class);
-    verify(mockGhfs).createAnalyticsCoreInputStream(gcsFileInfoCaptor.capture());
-    GcsFileInfo captured = gcsFileInfoCaptor.getValue();
-    assertThat(captured.getItemInfo().getContentGeneration()).isEqualTo(Optional.empty());
-    assertThat(captured.getItemInfo().getItemId().getContentGeneration())
-        .isEqualTo(Optional.empty());
+    try (GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, fileInfoWithoutGeneration, statistics)) {
+      assertThat(inputStream).isNotNull();
+      ArgumentCaptor<GcsFileInfo> gcsFileInfoCaptor = ArgumentCaptor.forClass(GcsFileInfo.class);
+      verify(mockGhfs).createAnalyticsCoreInputStream(gcsFileInfoCaptor.capture());
+      GcsFileInfo captured = gcsFileInfoCaptor.getValue();
+      assertThat(captured.getItemInfo().getContentGeneration()).isEqualTo(Optional.empty());
+      assertThat(captured.getItemInfo().getItemId().getContentGeneration())
+          .isEqualTo(Optional.empty());
+    }
   }
 
   @Test
