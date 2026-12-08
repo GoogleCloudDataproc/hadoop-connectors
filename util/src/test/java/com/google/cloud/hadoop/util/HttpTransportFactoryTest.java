@@ -542,6 +542,84 @@ public class HttpTransportFactoryTest {
         .isNotSameInstanceAs(authenticator);
   }
 
+  @Test
+  public void getOrCreateProxyAuthenticator_rejectsInvalidUriAndNonMatchingChallenges()
+      throws Exception {
+    PasswordAuthentication auth = new PasswordAuthentication("user", "pass".toCharArray());
+    assertThat(
+            assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    HttpTransportFactory.getOrCreateProxyAuthenticator(
+                        new URI("http:///path"), auth)))
+        .hasMessageThat()
+        .contains("has no host");
+    assertThat(
+            assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    HttpTransportFactory.getOrCreateProxyAuthenticator(
+                        new URI("http://proxy.invalid"), auth)))
+        .hasMessageThat()
+        .contains("has no port");
+
+    Authenticator authenticator =
+        HttpTransportFactory.getOrCreateProxyAuthenticator(
+            new URI("http://scope-test.invalid:8080"), auth);
+    assertThat(requestProxyAuth(authenticator, null, 8080)).isNull();
+    assertThat(requestProxyAuth(authenticator, "other-proxy.invalid", 8080)).isNull();
+    assertThat(requestProxyAuth(authenticator, "scope-test.invalid", 9090)).isNull();
+  }
+
+  @Test
+  public void createHttpTransport_whenShouldUseProxyPropertySet_buildsTransport() throws Exception {
+    Authenticator savedDefault = Authenticator.getDefault();
+    String savedDisabledSchemes = System.getProperty("jdk.http.auth.tunneling.disabledSchemes");
+    String savedShouldUseProxy = System.getProperty("com.google.api.client.should_use_proxy");
+    String savedProxyHost = System.getProperty("https.proxyHost");
+    String savedProxyPort = System.getProperty("https.proxyPort");
+    try {
+      Authenticator.setDefault(null);
+      System.setProperty("com.google.api.client.should_use_proxy", "true");
+      System.setProperty("https.proxyHost", "127.0.0.1");
+      System.setProperty("https.proxyPort", "8080");
+
+      assertThat(
+              HttpTransportFactory.createHttpTransport(
+                  "127.0.0.1:8080", RedactedString.create("user"), RedactedString.create("pass")))
+          .isNotNull();
+      assertThat(Authenticator.getDefault()).isNull();
+    } finally {
+      restoreProxyTunnelingProperty(savedDisabledSchemes);
+      restoreSystemProperty("com.google.api.client.should_use_proxy", savedShouldUseProxy);
+      restoreSystemProperty("https.proxyHost", savedProxyHost);
+      restoreSystemProperty("https.proxyPort", savedProxyPort);
+      Authenticator.setDefault(savedDefault);
+    }
+  }
+
+  private static PasswordAuthentication requestProxyAuth(
+      Authenticator authenticator, String host, int port) {
+    return Authenticator.requestPasswordAuthentication(
+        authenticator,
+        host,
+        null,
+        port,
+        "http",
+        "test",
+        "Basic",
+        null,
+        Authenticator.RequestorType.PROXY);
+  }
+
+  private static void restoreSystemProperty(String key, String savedValue) {
+    if (savedValue != null) {
+      System.setProperty(key, savedValue);
+    } else {
+      System.clearProperty(key);
+    }
+  }
+
   private static void restoreProxyTunnelingProperty(String savedDisabledSchemes) {
     if (savedDisabledSchemes != null) {
       System.setProperty("jdk.http.auth.tunneling.disabledSchemes", savedDisabledSchemes);
