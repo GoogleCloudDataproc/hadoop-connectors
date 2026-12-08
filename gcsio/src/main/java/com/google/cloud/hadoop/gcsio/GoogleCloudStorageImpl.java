@@ -2807,6 +2807,9 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
         destination.hasGenerationId()
             ? destination.getGenerationId()
             : getWriteGeneration(destination, /* overwrite= */ true));
+    if (options.getKmsKeyName() != null) {
+      compose.setKmsKeyName(options.getKmsKeyName());
+    }
 
     String traceName = String.format("gcs.objects.compose(size=%d)", sources.size());
     try (ITraceOperation op = TraceOperation.addToExistingTrace(traceName)) {
