@@ -318,9 +318,8 @@ public class HadoopCredentialsConfiguration {
       if (sourceCredentials instanceof AccessTokenProviderCredentials) {
         AccessTokenProvider accessTokenProvider =
             ((AccessTokenProviderCredentials) sourceCredentials).getAccessTokenProvider();
-        if (accessTokenProvider != null
-            && accessTokenProvider.getAccessTokenType()
-                == AccessTokenProvider.AccessTokenType.DOWNSCOPED) {
+        if (accessTokenProvider.getAccessTokenType()
+            == AccessTokenProvider.AccessTokenType.DOWNSCOPED) {
           throw new IOException(
               String.format(
                   "Service account impersonation cannot be combined with a %s %s because"

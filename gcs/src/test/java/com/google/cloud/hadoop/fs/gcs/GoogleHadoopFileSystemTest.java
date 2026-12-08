@@ -997,13 +997,13 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     config.setBoolean("fs.gs.analytics.core.enable", false);
     config.set(
         "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
-    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+    try (GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem()) {
+      IOException exception =
+          assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
 
-    IOException exception =
-        assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
-
-    assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
-    assertThat(exception).hasMessageThat().contains("impersonation");
+      assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
+      assertThat(exception).hasMessageThat().contains("impersonation");
+    }
   }
 
   @Test
@@ -1013,13 +1013,13 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     config.setBoolean("fs.gs.analytics.core.enable", true);
     config.set(
         "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
-    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+    try (GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem()) {
+      IOException exception =
+          assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
 
-    IOException exception =
-        assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
-
-    assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
-    assertThat(exception).hasMessageThat().contains("impersonation");
+      assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
+      assertThat(exception).hasMessageThat().contains("impersonation");
+    }
   }
 
   @Test
@@ -1032,13 +1032,13 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
         AbstractDelegationTokenBinding.class);
     config.set(
         "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
-    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+    try (GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem()) {
+      IOException exception =
+          assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
 
-    IOException exception =
-        assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
-
-    assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
-    assertThat(exception).hasMessageThat().contains("impersonation");
+      assertThat(exception).hasMessageThat().contains("DOWNSCOPED");
+      assertThat(exception).hasMessageThat().contains("impersonation");
+    }
   }
 
   @Test
@@ -1048,12 +1048,11 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     config.set(
         "fs.gs.auth.impersonation.service.account.for.user.unmatched-test-user",
         "impersonated-sa@proj.iam.gserviceaccount.com");
-    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+    try (GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem()) {
+      fs.initialize(new URI("gs://foobar/"), config);
 
-    fs.initialize(new URI("gs://foobar/"), config);
-
-    assertThat(fs.isAnalyticsCoreEnabled()).isFalse();
-    fs.close();
+      assertThat(fs.isAnalyticsCoreEnabled()).isFalse();
+    }
   }
 
   @Test
@@ -1063,12 +1062,11 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     config.setBoolean("fs.gs.analytics.core.enable", true);
     config.set(
         "fs.gs.auth.impersonation.service.account", "impersonated-sa@proj.iam.gserviceaccount.com");
-    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+    try (GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem()) {
+      fs.initialize(new URI("gs://foobar/"), config);
 
-    fs.initialize(new URI("gs://foobar/"), config);
-
-    assertThat(fs.isAnalyticsCoreEnabled()).isTrue();
-    fs.close();
+      assertThat(fs.isAnalyticsCoreEnabled()).isTrue();
+    }
   }
 
   @Test
