@@ -524,7 +524,9 @@ public class AnalyticsCoreConfigMapperTest {
       {"  https://proxy-host:1234  ", "HTTPS proxy address"},
       {"https://user:secret@proxy-host:1234", "HTTPS proxy address"},
       {"https://user:secret@proxy_host:1234", "HTTPS proxy address"},
-      {"socks5://proxy-host:1234", "invalid scheme"}
+      {"socks5://proxy-host:1234", "invalid scheme"},
+      {"http://user:secret@proxy-host:1234", "Invalid proxy address"},
+      {"http://proxy-host", "has no port"}
     };
     for (String[] testCase : invalidCases) {
       String invalid = testCase[0];

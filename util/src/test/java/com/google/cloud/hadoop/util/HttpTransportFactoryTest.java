@@ -277,6 +277,23 @@ public class HttpTransportFactoryTest {
             () -> HttpTransportFactory.parseProxyAddress("https://user:secret@bad^host:1234"));
     assertThat(redactedThrown).hasMessageThat().doesNotContain("user");
     assertThat(redactedThrown).hasMessageThat().doesNotContain("secret");
+    assertThat(redactedThrown).hasCauseThat().isNull();
+  }
+
+  @Test
+  public void testParseProxyAddressRedactsUserInfoOutsideAuthority() {
+    for (String address :
+        new String[] {
+          "http:/user:secret@foo-host:1234",
+          "http://user:se/cret@foo-host:1234",
+          "foo-host:1234/user:secret@other"
+        }) {
+      IllegalArgumentException thrown =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> HttpTransportFactory.parseProxyAddress(address));
+      assertThat(thrown).hasMessageThat().doesNotContain("cret");
+    }
   }
 
   @Test

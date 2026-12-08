@@ -259,14 +259,19 @@ public class HttpTransportFactory {
   }
 
   /**
-   * Parse an HTTP proxy from a String address.
+   * Parses and validates an HTTP proxy address.
    *
-   * @param proxyAddress The address of the proxy of the form (http://)HOST:PORT.
-   * @return The URI of the proxy.
-   * @throws IllegalArgumentException If the address is invalid.
+   * @param proxyAddress The proxy address in the form {@code HOST:PORT} or {@code
+   *     http://HOST:PORT}, or {@code null}/empty if no proxy is configured.
+   * @return The parsed proxy {@link URI}, or {@code null} when {@code proxyAddress} is {@code null}
+   *     or empty.
+   * @throws IllegalArgumentException If {@code proxyAddress} is not a valid URI, uses an {@code
+   *     https} or other non-{@code http} scheme, is missing a host or port, or contains any extra
+   *     URI component (user info, path, query, or fragment). A password supplied as URI user info
+   *     is never included in the exception message or its cause.
    */
-  @VisibleForTesting
-  static URI parseProxyAddress(@Nullable String proxyAddress) {
+  @Nullable
+  public static URI parseProxyAddress(@Nullable String proxyAddress) {
     if (isNullOrEmpty(proxyAddress)) {
       return null;
     }
@@ -290,9 +295,10 @@ public class HttpTransportFactory {
           safeProxyUri);
       return uri;
     } catch (URISyntaxException e) {
+      // URISyntaxException's message echoes the raw input, so omit it as cause if '@' is present.
       throw new IllegalArgumentException(
           String.format("Invalid proxy address '%s'.", redactProxyAddressForError(proxyAddress)),
-          e);
+          proxyAddress.contains("@") ? null : e);
     }
   }
 
@@ -312,27 +318,25 @@ public class HttpTransportFactory {
   }
 
   private static String formatProxyUriForError(URI proxyUri) {
-    boolean hasUserInfo = proxyUri.getRawUserInfo() != null;
-    boolean hasAuthorityAt =
-        proxyUri.getRawAuthority() != null && proxyUri.getRawAuthority().contains("@");
-    boolean hasOpaqueAt =
-        proxyUri.isOpaque()
-            && proxyUri.getRawSchemeSpecificPart() != null
-            && proxyUri.getRawSchemeSpecificPart().contains("@");
-    if (!hasUserInfo && !hasAuthorityAt && !hasOpaqueAt) {
-      return proxyUri.toString();
+    String uriString = proxyUri.toString();
+    if (!uriString.contains("@")) {
+      return uriString;
     }
-    if (hasUserInfo) {
+    if (proxyUri.getRawUserInfo() != null) {
       try {
-        return new URI(
-                proxyUri.getScheme(),
-                /* userInfo= */ null,
-                proxyUri.getHost(),
-                proxyUri.getPort(),
-                proxyUri.getPath(),
-                proxyUri.getQuery(),
-                proxyUri.getFragment())
-            .toString();
+        String stripped =
+            new URI(
+                    proxyUri.getScheme(),
+                    /* userInfo= */ null,
+                    proxyUri.getHost(),
+                    proxyUri.getPort(),
+                    proxyUri.getPath(),
+                    proxyUri.getQuery(),
+                    proxyUri.getFragment())
+                .toString();
+        if (!stripped.contains("@")) {
+          return stripped;
+        }
       } catch (URISyntaxException ignored) {
         // Fall through to redacted placeholder below.
       }

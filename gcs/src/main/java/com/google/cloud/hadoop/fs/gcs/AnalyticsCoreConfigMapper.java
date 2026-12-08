@@ -25,6 +25,7 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions.ClientT
 import com.google.cloud.hadoop.util.HadoopConfigurationProperty;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration.AuthenticationType;
+import com.google.cloud.hadoop.util.HttpTransportFactory;
 import com.google.cloud.hadoop.util.RedactedString;
 import com.google.cloud.hadoop.util.RequesterPaysOptions.RequesterPaysMode;
 import com.google.common.annotations.VisibleForTesting;
@@ -34,8 +35,6 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -511,68 +510,12 @@ final class AnalyticsCoreConfigMapper {
     if (proxyAddress != null) {
       String trimmed = proxyAddress.trim();
       if (!trimmed.isEmpty()) {
-        validateProxyAddress(trimmed);
+        HttpTransportFactory.parseProxyAddress(trimmed);
         map.put(prefix + PROXY_ADDRESS_KEY, trimmed);
       }
     }
     mapSecretProperty(config, map, PROXY_USERNAME, prefix + PROXY_USERNAME_KEY);
     mapSecretProperty(config, map, PROXY_PASSWORD, prefix + PROXY_PASSWORD_KEY);
-  }
-
-  private static void validateProxyAddress(String proxyAddress) {
-    String uriString = (proxyAddress.contains("//") ? "" : "//") + proxyAddress;
-    URI uri;
-    try {
-      uri = new URI(uriString);
-    } catch (URISyntaxException e) {
-      String safeProxyAddress = proxyAddress.contains("@") ? "<redacted>" : proxyAddress;
-      throw new IllegalArgumentException(
-          String.format("Invalid proxy address '%s'.", safeProxyAddress), e);
-    }
-    String scheme = uri.getScheme();
-    if (isNullOrEmpty(scheme)) {
-      return;
-    }
-    String safeTarget = formatProxyUriForError(uri);
-    checkArgument(
-        !"https".equalsIgnoreCase(scheme),
-        "HTTPS proxy address '%s' is not supported; only HTTP proxies are supported.",
-        safeTarget);
-    checkArgument(
-        "http".equalsIgnoreCase(scheme),
-        "HTTP proxy address '%s' has invalid scheme '%s'.",
-        safeTarget,
-        scheme);
-  }
-
-  private static String formatProxyUriForError(URI proxyUri) {
-    boolean hasUserInfo = proxyUri.getRawUserInfo() != null;
-    boolean hasAuthorityAt =
-        proxyUri.getRawAuthority() != null && proxyUri.getRawAuthority().contains("@");
-    boolean hasOpaqueAt =
-        proxyUri.isOpaque()
-            && proxyUri.getRawSchemeSpecificPart() != null
-            && proxyUri.getRawSchemeSpecificPart().contains("@");
-    if (!hasUserInfo && !hasAuthorityAt && !hasOpaqueAt) {
-      return proxyUri.toString();
-    }
-    if (hasUserInfo) {
-      try {
-        return new URI(
-                proxyUri.getScheme(),
-                /* userInfo= */ null,
-                proxyUri.getHost(),
-                proxyUri.getPort(),
-                proxyUri.getPath(),
-                proxyUri.getQuery(),
-                proxyUri.getFragment())
-            .toString();
-      } catch (URISyntaxException ignored) {
-        // Fall through to redacted placeholder below.
-      }
-    }
-    String scheme = proxyUri.getScheme();
-    return scheme != null ? String.format("%s://<redacted>", scheme) : "<redacted>";
   }
 
   /**
