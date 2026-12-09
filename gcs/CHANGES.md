@@ -1,6 +1,8 @@
 # Release Notes
 
 ## Next
+1. Count bytes written through `create()` and `append()` once in Hadoop filesystem statistics.
+
 1. Upgrade gRPC to 1.85.1 (Netty 4.2.17), libraries-bom to 26.93.0 and Guava to 33.7.2-jre to fix
    CVE-2026-75595 and CVE-2026-102554.
 
