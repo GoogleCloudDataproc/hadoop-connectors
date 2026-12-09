@@ -44,7 +44,8 @@ public abstract class ListObjectOptions {
         .setIncludePrefix(false)
         .setIncludeFoldersAsPrefixes(false)
         .setMaxResults(MAX_RESULTS_UNLIMITED)
-        .setFields(OBJECT_FIELDS);
+        .setFields(OBJECT_FIELDS)
+        .setEndOffset(null);
   }
 
   public abstract Builder toBuilder();
@@ -72,6 +73,13 @@ public abstract class ListObjectOptions {
   @Nullable
   public abstract String getFields();
 
+  /**
+   * Lexicographical exclusive upper bound on object names returned when listing with a start
+   * offset, or {@code null} for unbounded listing.
+   */
+  @Nullable
+  public abstract String getEndOffset();
+
   /** Builder for {@link ListObjectOptions} */
   @AutoValue.Builder
   public abstract static class Builder {
@@ -84,6 +92,8 @@ public abstract class ListObjectOptions {
     public abstract Builder setMaxResults(long maxResults);
 
     public abstract Builder setFields(String fields);
+
+    public abstract Builder setEndOffset(@Nullable String endOffset);
 
     public abstract ListObjectOptions build();
   }

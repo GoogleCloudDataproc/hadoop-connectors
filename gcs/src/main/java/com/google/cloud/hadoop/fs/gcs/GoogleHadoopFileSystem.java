@@ -956,6 +956,17 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
    * <p>This is an experimental API can change without notice.
    */
   public FileStatus[] listStatusStartingFrom(Path startFrom) throws IOException {
+    return listStatusStartingFrom(startFrom, /* endBefore= */ null);
+  }
+
+  /**
+   * Gets FileStatus of all files which are lexicographically greater than or equal to {@code
+   * startFrom} and strictly less than {@code endBefore} (when non-null). It filters out any
+   * directory objects present in underneath storage.
+   *
+   * <p>This is an experimental API can change without notice.
+   */
+  public FileStatus[] listStatusStartingFrom(Path startFrom, Path endBefore) throws IOException {
     return trackDurationWithTracing(
         instrumentation,
         globalStorageStatistics,
@@ -967,12 +978,15 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
           checkOpen();
 
-          logger.atFiner().log("listStatusStartingFrom(hadoopPath: %s)", startFrom);
+          logger.atFiner().log(
+              "listStatusStartingFrom(hadoopPath: %s, endBefore: %s)", startFrom, endBefore);
 
           URI gcsPath = getGcsPath(startFrom);
+          URI gcsEndPath = endBefore == null ? null : getGcsPath(endBefore);
           List<FileStatus> status;
 
-          List<FileInfo> fileInfos = getGcsFs().listFileInfoStartingFrom(gcsPath, LIST_OPTIONS);
+          List<FileInfo> fileInfos =
+              getGcsFs().listFileInfoStartingFrom(gcsPath, gcsEndPath, LIST_OPTIONS);
           status = new ArrayList<>(fileInfos.size());
           String userName = getUgiUserName();
           for (FileInfo fileInfo : fileInfos) {

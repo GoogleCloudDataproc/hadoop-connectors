@@ -2731,6 +2731,31 @@ public class GoogleCloudStorageTest {
   }
 
   @Test
+  public void listObjectInfoStartingFrom_withEndOffset_passesEndOffsetQueryParam()
+      throws IOException {
+    String startOffset = "a/";
+    String endOffset = "a0";
+    StorageObject f1 = newStorageObject(BUCKET_NAME, "a/f1");
+
+    MockHttpTransport transport =
+        mockTransport(jsonDataResponse(new Objects().setItems(ImmutableList.of(f1))));
+
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    ListObjectOptions options =
+        startOffsetListOptions(5).toBuilder().setEndOffset(endOffset).build();
+    List<GoogleCloudStorageItemInfo> objects =
+        gcs.listObjectInfoStartingFrom(BUCKET_NAME, startOffset, options);
+
+    assertThat(objects).containsExactly(createItemInfoForStorageObject(f1));
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings()).hasSize(1);
+    String req = trackingRequestInitializerWithRetries.getAllRequestStrings().get(0);
+    assertThat(req).contains("startOffset=a/");
+    assertThat(req).contains("endOffset=a0");
+  }
+
+  @Test
   public void listObjectInfoStartingFrom_stopsOnceTwoFilesListed() throws IOException {
     String startOffset = "a";
     StorageObject start = newStorageObject(BUCKET_NAME, startOffset);

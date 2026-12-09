@@ -589,6 +589,25 @@ public abstract class GoogleHadoopFileSystemTestBase extends HadoopFileSystemTes
   }
 
   @Test
+  public void listStatusStartingFrom_withEndBefore_boundsListing() throws Exception {
+    String base = name.getMethodName();
+    Path p1 = ghfsHelper.castAsHadoopPath(new URI(base + "/p=1/f1"));
+    Path p2 = ghfsHelper.castAsHadoopPath(new URI(base + "/p=2/f2"));
+    Path p3 = ghfsHelper.castAsHadoopPath(new URI(base + "/p=3/f3"));
+    ghfsHelper.writeFile(p1, "1", 1, /* overwrite= */ false);
+    ghfsHelper.writeFile(p2, "2", 1, /* overwrite= */ false);
+    ghfsHelper.writeFile(p3, "3", 1, /* overwrite= */ false);
+
+    Path start = ghfsHelper.castAsHadoopPath(new URI(base + "/p=1/"));
+    Path end = ghfsHelper.castAsHadoopPath(new URI(base + "/p=3/"));
+
+    FileStatus[] bounded = ((GoogleHadoopFileSystem) ghfs).listStatusStartingFrom(start, end);
+    List<Path> returnedPaths =
+        java.util.Arrays.stream(bounded).map(FileStatus::getPath).collect(Collectors.toList());
+    assertThat(returnedPaths).containsExactly(p1, p2).inOrder();
+  }
+
+  @Test
   public void testGetFileStatusWithHint() throws Exception {
     Path hadoopPath = ghfsHelper.castAsHadoopPath(getTempFilePath());
     ghfsHelper.writeFile(hadoopPath, UUID.randomUUID().toString(), 1, /* overwrite= */ false);

@@ -521,9 +521,11 @@ public class InMemoryGoogleCloudStorage implements GoogleCloudStorage {
       return new ArrayList<>();
     }
 
+    String endOffset = listOptions.getEndOffset();
     Set<String> uniqueNames = new TreeSet<>();
     for (String objectName : bucketEntry.getObjectNames()) {
-      if (objectName.compareTo(startOffset) >= 0) {
+      if (objectName.compareTo(startOffset) >= 0
+          && (endOffset == null || endOffset.isEmpty() || objectName.compareTo(endOffset) < 0)) {
         uniqueNames.add(objectName);
       }
       if (listOptions.getMaxResults() > 0 && uniqueNames.size() >= listOptions.getMaxResults()) {

@@ -1058,10 +1058,18 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     return fileInfos;
   }
 
+  @Override
   public List<FileInfo> listFileInfoStartingFrom(URI startsFrom, ListFileOptions listOptions)
       throws IOException {
+    return listFileInfoStartingFrom(startsFrom, /* endBefore= */ null, listOptions);
+  }
+
+  @Override
+  public List<FileInfo> listFileInfoStartingFrom(
+      URI startsFrom, @Nullable URI endBefore, ListFileOptions listOptions) throws IOException {
     checkNotNull(startsFrom, "start Offset can't be null");
-    logger.atFiner().log("listFileInfoStartingFrom(startsFrom: %s)", startsFrom);
+    logger.atFiner().log(
+        "listFileInfoStartingFrom(startsFrom: %s, endBefore: %s)", startsFrom, endBefore);
 
     StorageResourceId startOffsetPathId =
         StorageResourceId.fromUriPath(startsFrom, /* allowEmptyObjectName= */ true);
@@ -1070,6 +1078,22 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
         !startOffsetPathId.isRoot(),
         "provided start offset shouldn't be root but an object path %s",
         startsFrom);
+
+    String endOffset = null;
+    if (endBefore != null) {
+      StorageResourceId endOffsetPathId =
+          StorageResourceId.fromUriPath(endBefore, /* allowEmptyObjectName= */ true);
+      checkArgument(
+          !endOffsetPathId.isRoot(),
+          "provided end offset shouldn't be root but an object path %s",
+          endBefore);
+      checkArgument(
+          startOffsetPathId.getBucketName().equals(endOffsetPathId.getBucketName()),
+          "start offset bucket (%s) and end offset bucket (%s) must match",
+          startOffsetPathId.getBucketName(),
+          endOffsetPathId.getBucketName());
+      endOffset = endOffsetPathId.getObjectName();
+    }
 
     List<GoogleCloudStorageItemInfo> itemsInfo =
         gcs.listObjectInfoStartingFrom(
@@ -1080,6 +1104,7 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
                     .setMaxResults(options.getCloudStorageOptions().getMaxListItemsPerCall())
                     .setIncludePrefix(false)
                     .setDelimiter(null)
+                    .setEndOffset(endOffset)
                     .build(),
                 listOptions));
     return FileInfo.fromItemInfos(itemsInfo);

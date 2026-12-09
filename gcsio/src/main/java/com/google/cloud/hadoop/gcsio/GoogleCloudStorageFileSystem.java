@@ -275,6 +275,25 @@ public interface GoogleCloudStorageFileSystem {
       throws IOException;
 
   /**
+   * Return all the files which are lexicographically greater than or equal to {@code startsFrom}
+   * and strictly less than {@code endBefore} (when non-null). This is an experimental API and can
+   * change without notice.
+   *
+   * @param startsFrom Inclusive lower bound path.
+   * @param endBefore Exclusive upper bound path in the same bucket, or {@code null} for unbounded.
+   * @param listOptions Listing options.
+   * @return Information about all the files which satisfy the criteria.
+   */
+  default List<FileInfo> listFileInfoStartingFrom(
+      URI startsFrom, URI endBefore, ListFileOptions listOptions) throws IOException {
+    if (endBefore == null) {
+      return listFileInfoStartingFrom(startsFrom, listOptions);
+    }
+    throw new UnsupportedOperationException(
+        "listFileInfoStartingFrom with endBefore is not supported");
+  }
+
+  /**
    * Returns the list of folder resources in the prefix. It lists all the folder resources
    *
    * @param prefix the prefix to use to list all matching folder resources.

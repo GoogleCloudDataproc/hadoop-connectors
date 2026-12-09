@@ -1569,6 +1569,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
             bucketName,
             /* objectNamePrefix */ null,
             startOffset,
+            listOptions.getEndOffset(),
             listOptions.getFields(),
             /* delimiter */ null,
             maxResults,
@@ -1649,6 +1650,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
             bucketName,
             objectNamePrefix,
             /* startOffset */ null,
+            /* endOffset */ null,
             listOptions.getFields(),
             listOptions.getDelimiter(),
             maxResults,
@@ -1829,15 +1831,18 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
       String bucketName,
       String objectNamePrefix,
       String startOffset,
+      String endOffset,
       String objectFields,
       String delimiter,
       long maxResults,
       boolean includeFoldersAsPrefixes)
       throws IOException {
     logger.atFiner().log(
-        "createListRequest(%s, %s, %s, %s, %d, %b)",
+        "createListRequest(%s, %s, %s, %s, %s, %s, %d, %b)",
         bucketName,
         objectNamePrefix,
+        startOffset,
+        endOffset,
         objectFields,
         delimiter,
         maxResults,
@@ -1850,6 +1855,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
                 .objects()
                 .list(bucketName)
                 .setStartOffset(emptyToNull(startOffset))
+                .setEndOffset(emptyToNull(endOffset))
                 .setPrefix(emptyToNull(objectNamePrefix)),
             bucketName);
 
@@ -1949,6 +1955,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
             bucketName,
             objectNamePrefix,
             /* startOffset */ null,
+            /* endOffset */ null,
             listOptions.getFields(),
             listOptions.getDelimiter(),
             listOptions.getMaxResults(),
