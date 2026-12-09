@@ -1220,6 +1220,35 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
   }
 
   @Test
+  public void create_countsBytesWrittenOnce() throws IOException {
+    Path file = new Path(ghfs.getWorkingDirectory(), "create_countsBytesWrittenOnce");
+    FileSystem.Statistics.StatisticsData stats =
+        FileSystem.getStatistics(ghfs.getScheme(), ghfs.getClass()).getThreadStatistics();
+    long before = stats.getBytesWritten();
+
+    createFile(file, new byte[] {1, 2, 3});
+
+    assertThat(ghfs.getFileStatus(file).getLen()).isEqualTo(3);
+    assertThat(stats.getBytesWritten() - before).isEqualTo(3);
+  }
+
+  @Test
+  public void append_countsOnlyAppendedBytes() throws IOException {
+    Path file = new Path(ghfs.getWorkingDirectory(), "append_countsOnlyAppendedBytes");
+    createFile(file, new byte[] {1, 2, 3});
+    FileSystem.Statistics.StatisticsData stats =
+        FileSystem.getStatistics(ghfs.getScheme(), ghfs.getClass()).getThreadStatistics();
+    long before = stats.getBytesWritten();
+
+    try (FSDataOutputStream out = ghfs.append(file)) {
+      out.write(new byte[] {4, 5});
+    }
+
+    assertThat(ghfs.getFileStatus(file).getLen()).isEqualTo(5);
+    assertThat(stats.getBytesWritten() - before).isEqualTo(2);
+  }
+
+  @Test
   public void outputStreamOperations_useInvocationIdOfCreateCall() throws Exception {
     Path dir = new Path(ghfs.getWorkingDirectory(), "outputStream_invocationId");
     Path file = new Path(dir, "file");

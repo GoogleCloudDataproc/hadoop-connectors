@@ -831,7 +831,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
                               GCS_OUTPUT_STREAM_SYNC_MIN_INTERVAL.getTimeDuration(getConf()))
                           .build(),
                       statistics),
-                  statistics);
+                  /* stats= */ null);
 
           incrementStatistic(GhfsStatistic.FILES_CREATED);
           return response;
@@ -1624,7 +1624,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
                       GCS_OUTPUT_STREAM_SYNC_MIN_INTERVAL.getTimeDuration(getConf()))
                   .build(),
               statistics),
-          statistics);
+          /* stats= */ null);
     }
   }
 
