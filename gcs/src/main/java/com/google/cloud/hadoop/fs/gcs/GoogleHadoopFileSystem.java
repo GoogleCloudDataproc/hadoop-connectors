@@ -117,6 +117,7 @@ import java.util.function.Supplier;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import org.apache.hadoop.classification.InterfaceStability;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.CommonPathCapabilities;
 import org.apache.hadoop.fs.ContentSummary;
@@ -243,6 +244,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
   private boolean gcsFsInitialized = false;
   private boolean vectoredIOInitialized = false;
+  private volatile boolean usesDownscopedTokens = false;
   /**
    * Current working directory; overridden in initialize() if {@link
    * GoogleHadoopFileSystemConfiguration#GCS_WORKING_DIRECTORY} is set.
@@ -536,8 +538,11 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
         credentials instanceof AccessTokenProviderCredentials
             ? ((AccessTokenProviderCredentials) credentials).getAccessTokenProvider()
             : null;
-    return accessTokenProvider != null
-            && accessTokenProvider.getAccessTokenType() == AccessTokenType.DOWNSCOPED
+    boolean downscoped =
+        accessTokenProvider != null
+            && accessTokenProvider.getAccessTokenType() == AccessTokenType.DOWNSCOPED;
+    this.usesDownscopedTokens = downscoped;
+    return downscoped
         ? new GoogleCloudStorageFileSystemImpl(
             /* credentials= */ null,
             accessBoundaries -> accessTokenProvider.getAccessToken(accessBoundaries).getToken(),
@@ -1533,6 +1538,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
       case GcsConnectorCapabilities.GET_FILE_STATUS_WITH_HINT:
         return true;
       case GcsConnectorCapabilities.LIST_STATUS_STARTING_FROM:
+      case GcsConnectorCapabilities.FLAT_NAMESPACE:
         try {
           // getGcs should not be null, there is no way we close the underneath gcs and not close
           // hcfs.
@@ -1547,9 +1553,93 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
               path, capability);
           return false;
         }
+      case GcsConnectorCapabilities.BATCH_MOVE:
+        return !isClosed() && supportsBatchMove();
       default:
         return false;
     }
+  }
+
+  private boolean supportsBatchMove() {
+    GoogleCloudStorageFileSystem gcsFs = getGcsFs();
+    return gcsFs.getGcs() != null
+        && !usesDownscopedTokens
+        && gcsFs.getOptions().getCloudStorageOptions().isMoveOperationEnabled();
+  }
+
+  /**
+   * Moves objects mapped in {@code srcToDst} using batched GCS move calls with zero directory
+   * listings, overwriting existing destination objects. Works on flat, HNS, and Rapid buckets (on
+   * HNS/Rapid buckets, missing destination folders are created automatically and emptied source
+   * folders remain).
+   *
+   * <p>Returning {@code false} guarantees zero mutations. When batch moves are supported, an empty
+   * {@code srcToDst} map is a no-op returning {@code true}. Moves are not atomic as a group and
+   * execute concurrently without rolling back on error: if one entry fails (for example, a missing
+   * source object or directory path), remaining entries still execute and this method throws {@link
+   * java.io.FileNotFoundException} or {@link IOException} (or a composite {@link IOException} with
+   * individual failures attached via {@link Throwable#getSuppressed()} when multiple entries fail).
+   *
+   * @param srcToDst mapping from source paths to destination paths.
+   * @return {@code true} if all objects were moved (or {@code srcToDst} was empty while batch moves
+   *     are supported); {@code false} if batch-move preconditions are unmet (for example, move
+   *     disabled or downscoped tokens).
+   * @throws IOException if the file system is closed or an underlying storage move fails (partial
+   *     moves may have occurred).
+   * @throws IllegalArgumentException if any path belongs to a different scheme or bucket, resolves
+   *     to a bucket root, contains {@code .} or {@code ..} segments, maps to itself, duplicates a
+   *     qualified source or destination, or overlaps another entry's source and destination
+   *     (guaranteed zero mutations).
+   */
+  @InterfaceStability.Unstable
+  public boolean moveFiles(Map<Path, Path> srcToDst) throws IOException {
+    checkNotNull(srcToDst, "srcToDst must not be null");
+    return trackDurationWithTracing(
+        instrumentation,
+        globalStorageStatistics,
+        GhfsStatistic.INVOCATION_MOVE_FILES,
+        String.format("moveFiles(size=%d)", srcToDst.size()),
+        this.traceFactory,
+        () -> {
+          logger.atFiner().log("moveFiles(size: %d)", srcToDst.size());
+          checkOpen();
+          if (!supportsBatchMove()) {
+            return false;
+          }
+          if (srcToDst.isEmpty()) {
+            return true;
+          }
+          Map<StorageResourceId, StorageResourceId> storageMap =
+              Maps.newLinkedHashMapWithExpectedSize(srcToDst.size());
+          Set<StorageResourceId> destinations = Sets.newHashSetWithExpectedSize(srcToDst.size());
+          for (Map.Entry<Path, Path> entry : srcToDst.entrySet()) {
+            Path srcPath = checkNotNull(entry.getKey(), "source path must not be null");
+            Path dstPath = checkNotNull(entry.getValue(), "destination path must not be null");
+            StorageResourceId srcId =
+                StorageResourceId.fromUriPath(
+                    getGcsPath(srcPath), /* allowEmptyObjectName= */ false);
+            StorageResourceId dstId =
+                StorageResourceId.fromUriPath(
+                    getGcsPath(dstPath), /* allowEmptyObjectName= */ false);
+            checkArgument(
+                !srcId.getObjectName().equals(dstId.getObjectName()),
+                "Move destination must differ from source: %s",
+                srcPath);
+            checkArgument(
+                storageMap.put(srcId, dstId) == null,
+                "Duplicate normalized source path: %s",
+                srcPath);
+            checkArgument(destinations.add(dstId), "Duplicate move destination: %s", dstPath);
+          }
+          for (StorageResourceId dstId : destinations) {
+            checkArgument(
+                !storageMap.containsKey(dstId),
+                "Move destination overlaps with a source: %s",
+                dstId);
+          }
+          getGcsFs().getGcs().move(storageMap);
+          return true;
+        });
   }
 
   /**
@@ -2353,5 +2443,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
         "fs.gs.capability.getfilestatus.with.hint";
     public static final String LIST_STATUS_STARTING_FROM =
         "fs.gs.capability.liststatus.starting.from";
+    public static final String FLAT_NAMESPACE = "fs.gs.capability.flat.namespace";
+    public static final String BATCH_MOVE = "fs.gs.capability.batch.move";
   }
 }

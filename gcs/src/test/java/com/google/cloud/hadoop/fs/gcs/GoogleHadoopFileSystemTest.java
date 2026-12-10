@@ -69,6 +69,10 @@ import java.nio.channels.WritableByteChannel;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.logging.Formatter;
 import java.util.logging.Level;
@@ -919,6 +923,274 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     // even on non hns bucket, if file system is closed capability is disabled.
     assertThat(fs.hasPathCapability(hnsPath, "fs.gs.capability.liststatus.starting.from"))
         .isFalse();
+  }
+
+  @Test
+  public void hasPathCapability_flatNamespace_checksHnsClosedAndErrors() throws Exception {
+    Path standardPath = new Path("gs://" + ghfs.getUri().getAuthority() + "/dir");
+    assertThat(ghfs.hasPathCapability(standardPath, "fs.gs.capability.flat.namespace")).isTrue();
+    assertThat(ghfs.hasPathCapability(standardPath, "FS.GS.CAPABILITY.FLAT.NAMESPACE")).isTrue();
+
+    try (GoogleHadoopFileSystem hnsFs =
+        createInMemoryGoogleHadoopFileSystem(
+            gcsOptions ->
+                new InMemoryGoogleCloudStorage(gcsOptions) {
+                  @Override
+                  public boolean isHnBucket(URI src) {
+                    return true;
+                  }
+                })) {
+      assertThat(
+              hnsFs.hasPathCapability(
+                  new Path(hnsFs.getWorkingDirectory(), "dir"), "fs.gs.capability.flat.namespace"))
+          .isFalse();
+    }
+
+    try (GoogleHadoopFileSystem errFs =
+        createInMemoryGoogleHadoopFileSystem(
+            gcsOptions ->
+                new InMemoryGoogleCloudStorage(gcsOptions) {
+                  @Override
+                  public boolean isHnBucket(URI src) throws IOException {
+                    throw new IOException("layout lookup failed");
+                  }
+                })) {
+      assertThat(
+              errFs.hasPathCapability(
+                  new Path(errFs.getWorkingDirectory(), "dir"), "fs.gs.capability.flat.namespace"))
+          .isFalse();
+    }
+
+    GoogleHadoopFileSystem closedFs = createInMemoryGoogleHadoopFileSystem();
+    closedFs.close();
+    assertThat(
+            closedFs.hasPathCapability(
+                new Path(closedFs.getWorkingDirectory(), "dir"), "fs.gs.capability.flat.namespace"))
+        .isFalse();
+  }
+
+  @Test
+  public void hasPathCapability_batchMove_checksPreconditionsAndIsHnsAgnostic() throws Exception {
+    String bucket = ghfs.getUri().getAuthority();
+    Path standardPath = new Path("gs://" + bucket + "/dir");
+    assertThat(ghfs.hasPathCapability(standardPath, "fs.gs.capability.batch.move")).isTrue();
+    assertThat(ghfs.hasPathCapability(standardPath, "FS.GS.CAPABILITY.BATCH.MOVE")).isTrue();
+
+    // Batch move is HNS-agnostic and returns true without calling isHnBucket.
+    try (GoogleHadoopFileSystem hnsAgnosticFs =
+        createInMemoryGoogleHadoopFileSystem(
+            gcsOptions ->
+                new InMemoryGoogleCloudStorage(gcsOptions) {
+                  @Override
+                  public boolean isHnBucket(URI src) {
+                    throw new AssertionError("isHnBucket must not be called");
+                  }
+                })) {
+      assertThat(
+              hnsAgnosticFs.hasPathCapability(
+                  new Path(hnsAgnosticFs.getWorkingDirectory(), "dir"),
+                  "fs.gs.capability.batch.move"))
+          .isTrue();
+    }
+
+    // Move disabled returns false.
+    try (GoogleHadoopFileSystem moveDisabledFs = createMoveDisabledFs()) {
+      assertThat(
+              moveDisabledFs.hasPathCapability(
+                  new Path(moveDisabledFs.getWorkingDirectory(), "dir"),
+                  "fs.gs.capability.batch.move"))
+          .isFalse();
+    }
+
+    // Closed underlying GCSFS (getGcs() == null) returns false.
+    try (GoogleHadoopFileSystem closedUnderlyingFs = createInMemoryGoogleHadoopFileSystem()) {
+      closedUnderlyingFs.getGcsFs().close();
+      assertThat(
+              closedUnderlyingFs.hasPathCapability(
+                  new Path(closedUnderlyingFs.getWorkingDirectory(), "dir"),
+                  "fs.gs.capability.batch.move"))
+          .isFalse();
+    }
+
+    // Closed FS returns false.
+    GoogleHadoopFileSystem closedFs = createInMemoryGoogleHadoopFileSystem();
+    closedFs.close();
+    assertThat(
+            closedFs.hasPathCapability(
+                new Path(closedFs.getWorkingDirectory(), "dir"), "fs.gs.capability.batch.move"))
+        .isFalse();
+
+    // Downscoped tokens return false directly without throwing.
+    Configuration downscopedConf = accessTokenProviderConfig(DownscopedAccessTokenProvider.class);
+    try (GoogleHadoopFileSystem downscopedFs = new GoogleHadoopFileSystem()) {
+      downscopedFs.initialize(new URI("gs://downscoped-batch-move-bucket/"), downscopedConf);
+      assertThat(
+              downscopedFs.hasPathCapability(
+                  new Path("gs://downscoped-batch-move-bucket/dir"), "fs.gs.capability.batch.move"))
+          .isFalse();
+    }
+  }
+
+  @Test
+  public void moveFiles_movesObjectsTracksStatsAndHandlesFallbacks() throws Exception {
+    GoogleHadoopFileSystem openFs = (GoogleHadoopFileSystem) ghfs;
+    Path baseDir = new Path(openFs.getWorkingDirectory(), "move_files_test");
+    String specialName = "part:001?a=1#b%20%25 file.parquet";
+    Path src1 = new Path(baseDir, "tmp/p=1/part-0.parquet");
+    Path src2 = new Path(baseDir, "tmp/" + specialName);
+    Path dst1 = new Path(baseDir, "out/p=1/part-0.parquet");
+    Path dst2 = new Path(baseDir, "out/" + specialName);
+    createFile(src1, new byte[] {1, 2});
+    createFile(src2, new byte[] {3, 4, 5});
+    createFile(dst2, new byte[] {9});
+
+    Map<Path, Path> moves = new LinkedHashMap<>();
+    moves.put(new Path("/move_files_test/tmp/p=1/part-0.parquet"), dst1);
+    moves.put(src2, dst2);
+
+    try (LogCapture logs = new LogCapture(GoogleHadoopFileSystem.class)) {
+      assertThat(openFs.moveFiles(moves)).isTrue();
+      assertThat(logs.invocationIdOf("moveFiles(size: 2)")).isNotEmpty();
+    }
+    assertThat(InvocationIdContext.getInvocationId()).isEmpty();
+    assertThat(readBytes(openFs, dst1)).isEqualTo(new byte[] {1, 2});
+    assertThat(readBytes(openFs, dst2)).isEqualTo(new byte[] {3, 4, 5});
+    assertThat(openFs.exists(src1)).isFalse();
+    assertThat(openFs.exists(src2)).isFalse();
+
+    // Empty map succeeds as a no-op.
+    assertThat(openFs.moveFiles(Collections.emptyMap())).isTrue();
+
+    // Cross-bucket / wrong scheme throws IllegalArgumentException without mutating files.
+    Path existingSrc = new Path(baseDir, "tmp/untouched.parquet");
+    createFile(existingSrc, new byte[] {7});
+    assertThat(
+            assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    openFs.moveFiles(
+                        Collections.singletonMap(
+                            new Path("gs://other-bucket/a"), new Path(baseDir, "out/a")))))
+        .hasMessageThat()
+        .contains("Wrong bucket");
+    assertThat(
+            assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    openFs.moveFiles(
+                        Collections.singletonMap(existingSrc, new Path("file:///tmp/out/a")))))
+        .hasMessageThat()
+        .contains("Wrong scheme");
+    assertThat(readBytes(openFs, existingSrc)).isEqualTo(new byte[] {7});
+
+    // Self-move, duplicate source, duplicate destination, overlapping src/dst, and bucket root.
+    assertThat(
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> openFs.moveFiles(Collections.singletonMap(existingSrc, existingSrc))))
+        .hasMessageThat()
+        .contains("Move destination must differ from source");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> openFs.moveFiles(Collections.singletonMap(new Path("/"), dst1)));
+
+    Map<Path, Path> duplicateSrc = new LinkedHashMap<>();
+    duplicateSrc.put(new Path("/dup/a"), new Path(baseDir, "out/1"));
+    duplicateSrc.put(
+        new Path("gs://" + openFs.getUri().getAuthority() + "/dup/a"), new Path(baseDir, "out/2"));
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(duplicateSrc)))
+        .hasMessageThat()
+        .contains("Duplicate normalized source path");
+
+    Map<Path, Path> duplicateDst = new LinkedHashMap<>();
+    duplicateDst.put(new Path(baseDir, "dup/a"), new Path(baseDir, "out/x"));
+    duplicateDst.put(new Path(baseDir, "dup/b"), new Path(baseDir, "out/x"));
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(duplicateDst)))
+        .hasMessageThat()
+        .contains("Duplicate move destination");
+
+    Map<Path, Path> overlapping = new LinkedHashMap<>();
+    overlapping.put(new Path(baseDir, "ov/a"), new Path(baseDir, "ov/b"));
+    overlapping.put(new Path(baseDir, "ov/b"), new Path(baseDir, "ov/c"));
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(overlapping)))
+        .hasMessageThat()
+        .contains("overlaps with a source");
+
+    // Partial failure: existing file moves while missing source propagates FileNotFoundException.
+    Path partialSrc = new Path(baseDir, "tmp/partial-ok.parquet");
+    Path partialDst = new Path(baseDir, "out/partial-ok.parquet");
+    createFile(partialSrc, new byte[] {4, 5});
+    Map<Path, Path> partialMoves = new LinkedHashMap<>();
+    partialMoves.put(partialSrc, partialDst);
+    partialMoves.put(new Path(baseDir, "missing.parquet"), new Path(baseDir, "out/missing"));
+    assertThrows(FileNotFoundException.class, () -> openFs.moveFiles(partialMoves));
+    assertThat(readBytes(openFs, partialDst)).isEqualTo(new byte[] {4, 5});
+    assertThat(openFs.exists(partialSrc)).isFalse();
+    assertThat(InvocationIdContext.getInvocationId()).isEmpty();
+
+    // Multiple missing sources throw a composite IOException with suppressed FNFE entries.
+    Map<Path, Path> multiMissing = new LinkedHashMap<>();
+    multiMissing.put(new Path(baseDir, "missing-1"), new Path(baseDir, "out/m1"));
+    multiMissing.put(new Path(baseDir, "missing-2"), new Path(baseDir, "out/m2"));
+    IOException compositeEx = assertThrows(IOException.class, () -> openFs.moveFiles(multiMissing));
+    assertThat(compositeEx).hasMessageThat().contains("Multiple IOExceptions");
+    assertThat(compositeEx.getSuppressed()).hasLength(2);
+
+    assertThat(
+            openFs
+                .getIOStatistics()
+                .counters()
+                .get(GhfsStatistic.INVOCATION_MOVE_FILES.getSymbol()))
+        .isEqualTo(11L);
+
+    // Null map and null map entries throw NullPointerException.
+    assertThrows(NullPointerException.class, () -> openFs.moveFiles(null));
+    Map<Path, Path> nullKey = new HashMap<>();
+    nullKey.put(null, dst1);
+    assertThrows(NullPointerException.class, () -> openFs.moveFiles(nullKey));
+    Map<Path, Path> nullVal = new HashMap<>();
+    nullVal.put(src1, null);
+    assertThrows(NullPointerException.class, () -> openFs.moveFiles(nullVal));
+
+    // Move disabled returns false (including for empty map).
+    try (GoogleHadoopFileSystem moveDisabledFs = createMoveDisabledFs()) {
+      assertThat(moveDisabledFs.moveFiles(Collections.emptyMap())).isFalse();
+      assertThat(
+              moveDisabledFs.moveFiles(
+                  Collections.singletonMap(
+                      new Path(moveDisabledFs.getWorkingDirectory(), "a"),
+                      new Path(moveDisabledFs.getWorkingDirectory(), "b"))))
+          .isFalse();
+    }
+
+    try (GoogleHadoopFileSystem closedFs = createInMemoryGoogleHadoopFileSystem()) {
+      closedFs.close();
+      IOException closedEx =
+          assertThrows(IOException.class, () -> closedFs.moveFiles(Collections.emptyMap()));
+      assertThat(closedEx).hasMessageThat().contains("closed or not initialized");
+      assertThat(InvocationIdContext.getInvocationId()).isEmpty();
+    }
+  }
+
+  private static GoogleHadoopFileSystem createMoveDisabledFs() throws IOException {
+    GoogleCloudStorageOptions moveDisabledOpts =
+        getInMemoryGoogleCloudStorageOptions().toBuilder().setMoveOperationEnabled(false).build();
+    GoogleCloudStorageFileSystem gcsFs =
+        new GoogleCloudStorageFileSystemImpl(
+            InMemoryGoogleCloudStorage::new,
+            GoogleCloudStorageFileSystemOptions.builder()
+                .setCloudStorageOptions(moveDisabledOpts)
+                .build());
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem(gcsFs);
+    fs.initialize(URI.create("gs://move-disabled-bucket"), new Configuration());
+    return fs;
+  }
+
+  private static byte[] readBytes(FileSystem fs, Path path) throws IOException {
+    try (FSDataInputStream in = fs.open(path)) {
+      return in.readAllBytes();
+    }
   }
 
   @Test

@@ -3162,6 +3162,7 @@ public abstract class GoogleHadoopFileSystemIntegrationTest extends GoogleHadoop
             INVOCATION_MKDIRS.getSymbol(),
             INVOCATION_OPEN.getSymbol(),
             INVOCATION_RENAME.getSymbol(),
+            GhfsStatistic.INVOCATION_MOVE_FILES.getSymbol(),
             STREAM_READ_OPERATIONS.getSymbol(),
             STREAM_WRITE_OPERATIONS.getSymbol()));
   }
