@@ -1,6 +1,8 @@
 # Release Notes
 
 ## Next
+
+## 2.2.36 - 2026-12-03
 1. Improve request and trace log formatting and hygiene.
 
 ## 2.2.35 - 2026-11-20
