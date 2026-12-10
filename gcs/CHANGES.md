@@ -1,6 +1,7 @@
 # Release Notes
 
 ## Next
+1. Add `fs.gs.list.status.directory.first.enable` to list a path as a directory before looking it up as an object in `listStatus`
 
 ## 4.0.12 - 2026-12-03
 1. Fix flaky test
