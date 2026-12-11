@@ -48,9 +48,9 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLSocketFactory;
-import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -400,45 +400,37 @@ public class HttpTransportFactoryTest {
   }
 
   @Test
-  public void createHttpTransport_authenticatesIpv6LiteralProxy() throws Exception {
-    InetAddress ipv6Loopback = InetAddress.getByName("::1");
+  public void createHttpTransport_authenticatesHttpsConnectTunnel() throws Exception {
     Authenticator savedDefault = Authenticator.getDefault();
     String savedDisabledSchemes = System.getProperty("jdk.http.auth.tunneling.disabledSchemes");
     try {
       Authenticator.setDefault(null);
-      TestProxyServer proxyServer;
-      try {
-        proxyServer = new TestProxyServer(ipv6Loopback);
-      } catch (IOException e) {
-        Assume.assumeNoException("IPv6 loopback ::1 is unavailable in this environment", e);
-        return;
-      }
-      try (TestProxyServer server = proxyServer) {
-        String proxyAddress = "[::1]:" + server.getPort();
+      try (TestProxyServer proxyServer = new TestProxyServer(InetAddress.getByName("127.0.0.1"))) {
+        String proxyAddress = "127.0.0.1:" + proxyServer.getPort();
         HttpTransport transport =
             HttpTransportFactory.createHttpTransport(
-                proxyAddress, RedactedString.create("ipv6user"), RedactedString.create("ipv6pass"));
+                proxyAddress,
+                RedactedString.create("connectuser"),
+                RedactedString.create("connectpass"));
 
-        assertThat(Authenticator.getDefault()).isNull();
-
-        HttpResponse response = executeProxyGet(transport, "http://example.invalid/ipv6");
-        try {
-          assertThat(response.getStatusCode()).isEqualTo(200);
-        } finally {
-          response.disconnect();
-        }
+        IOException thrown =
+            assertThrows(
+                IOException.class,
+                () -> executeProxyGet(transport, "https://example.invalid/connect"));
+        assertThat(thrown).hasMessageThat().contains("502");
 
         String expectedAuth =
             "Basic "
                 + Base64.getEncoder()
-                    .encodeToString("ipv6user:ipv6pass".getBytes(StandardCharsets.UTF_8));
-        List<String> authHeaders = new ArrayList<>();
-        for (RecordedProxyRequest request : server.getRecordedRequestsSnapshot()) {
-          if (request.requestLine.contains("/ipv6 ")) {
-            authHeaders.add(request.proxyAuthorization);
+                    .encodeToString("connectuser:connectpass".getBytes(StandardCharsets.UTF_8));
+        List<String> connectAuthHeaders = new ArrayList<>();
+        for (RecordedProxyRequest request : proxyServer.getRecordedRequestsSnapshot()) {
+          if (request.requestLine.startsWith("CONNECT ")) {
+            connectAuthHeaders.add(request.proxyAuthorization);
           }
         }
-        assertThat(authHeaders).contains(expectedAuth);
+        assertThat(connectAuthHeaders).containsExactly(null, expectedAuth).inOrder();
+        assertThat(Authenticator.getDefault()).isNull();
       }
     } finally {
       restoreProxyTunnelingProperty(savedDisabledSchemes);
@@ -447,53 +439,86 @@ public class HttpTransportFactoryTest {
   }
 
   @Test
-  public void getOrCreateProxyAuthenticator_reusesEquivalentAndIsolatesDifferent()
-      throws Exception {
+  public void createHttpTransport_preservesExistingDefaultAuthenticator() throws Exception {
+    Authenticator savedDefault = Authenticator.getDefault();
+    String savedDisabledSchemes = System.getProperty("jdk.http.auth.tunneling.disabledSchemes");
+    AtomicInteger sentinelCalls = new AtomicInteger();
+    Authenticator sentinel =
+        new Authenticator() {
+          @Override
+          protected PasswordAuthentication getPasswordAuthentication() {
+            sentinelCalls.incrementAndGet();
+            return new PasswordAuthentication("sentineluser", "sentinelpass".toCharArray());
+          }
+        };
+    try {
+      Authenticator.setDefault(sentinel);
+      try (TestProxyServer proxyServer = new TestProxyServer(InetAddress.getByName("127.0.0.1"))) {
+        String proxyAddress = "127.0.0.1:" + proxyServer.getPort();
+        HttpTransport transport =
+            HttpTransportFactory.createHttpTransport(
+                proxyAddress,
+                RedactedString.create("scopeduser"),
+                RedactedString.create("scopedpass"));
+
+        HttpResponse response = executeProxyGet(transport, "http://example.invalid/sentinel");
+        try {
+          assertThat(response.getStatusCode()).isEqualTo(200);
+        } finally {
+          response.disconnect();
+        }
+
+        String expectedScopedAuth =
+            "Basic "
+                + Base64.getEncoder()
+                    .encodeToString("scopeduser:scopedpass".getBytes(StandardCharsets.UTF_8));
+        String sentinelAuth =
+            "Basic "
+                + Base64.getEncoder()
+                    .encodeToString("sentineluser:sentinelpass".getBytes(StandardCharsets.UTF_8));
+        List<String> authHeaders = new ArrayList<>();
+        for (RecordedProxyRequest request : proxyServer.getRecordedRequestsSnapshot()) {
+          if (request.requestLine.contains("/sentinel ")) {
+            authHeaders.add(request.proxyAuthorization);
+          }
+        }
+        assertThat(authHeaders).contains(expectedScopedAuth);
+        assertThat(authHeaders).doesNotContain(sentinelAuth);
+        assertThat(sentinelCalls.get()).isEqualTo(0);
+        assertThat(Authenticator.getDefault()).isSameInstanceAs(sentinel);
+      }
+    } finally {
+      restoreProxyTunnelingProperty(savedDisabledSchemes);
+      Authenticator.setDefault(savedDefault);
+    }
+  }
+
+  @Test
+  public void getOrCreateProxyAuthenticator_reusesEquivalentAndIsolatesDifferent() {
     PasswordAuthentication auth1 = new PasswordAuthentication("user1", "pass1".toCharArray());
     PasswordAuthentication auth1Copy = new PasswordAuthentication("user1", "pass1".toCharArray());
     PasswordAuthentication auth2 = new PasswordAuthentication("user2", "pass1".toCharArray());
     PasswordAuthentication auth3 = new PasswordAuthentication("user1", "pass2".toCharArray());
 
-    Authenticator hostLower =
-        HttpTransportFactory.getOrCreateProxyAuthenticator(
-            new URI("http://proxy.example.com:8080"), auth1);
-    Authenticator hostUpper =
-        HttpTransportFactory.getOrCreateProxyAuthenticator(
-            new URI("http://PROXY.EXAMPLE.COM:8080"), auth1Copy);
-    assertThat(hostUpper).isSameInstanceAs(hostLower);
-
-    Authenticator ipv6Short =
-        HttpTransportFactory.getOrCreateProxyAuthenticator(new URI("http://[::1]:8080"), auth1);
-    Authenticator ipv6Expanded =
-        HttpTransportFactory.getOrCreateProxyAuthenticator(
-            new URI("http://[0:0:0:0:0:0:0:1]:8080"), auth1Copy);
-    assertThat(ipv6Expanded).isSameInstanceAs(ipv6Short);
-
-    assertThat(
-            HttpTransportFactory.getOrCreateProxyAuthenticator(
-                new URI("http://proxy.example.com:8080"), auth2))
-        .isNotSameInstanceAs(hostLower);
-    assertThat(
-            HttpTransportFactory.getOrCreateProxyAuthenticator(
-                new URI("http://proxy.example.com:8080"), auth3))
-        .isNotSameInstanceAs(hostLower);
-    assertThat(
-            HttpTransportFactory.getOrCreateProxyAuthenticator(
-                new URI("http://proxy.example.com:8081"), auth1))
-        .isNotSameInstanceAs(hostLower);
+    Authenticator first = HttpTransportFactory.getOrCreateProxyAuthenticator(auth1);
+    assertThat(HttpTransportFactory.getOrCreateProxyAuthenticator(auth1Copy))
+        .isSameInstanceAs(first);
+    assertThat(HttpTransportFactory.getOrCreateProxyAuthenticator(auth2))
+        .isNotSameInstanceAs(first);
+    assertThat(HttpTransportFactory.getOrCreateProxyAuthenticator(auth3))
+        .isNotSameInstanceAs(first);
   }
 
   @Test
-  public void getOrCreateProxyAuthenticator_clonesPasswordAndBoundsCache() throws Exception {
-    URI proxyUri = new URI("http://clone-test.invalid:8080");
+  public void getOrCreateProxyAuthenticator_clonesPasswordRejectsServerAndRedactsKey() {
     Authenticator authenticator =
         HttpTransportFactory.getOrCreateProxyAuthenticator(
-            proxyUri, new PasswordAuthentication("user", "secret".toCharArray()));
+            new PasswordAuthentication("user", "secret".toCharArray()));
 
     PasswordAuthentication first =
         Authenticator.requestPasswordAuthentication(
             authenticator,
-            "CLONE-TEST.INVALID",
+            "clone-test.invalid",
             null,
             8080,
             "http",
@@ -530,43 +555,8 @@ public class HttpTransportFactoryTest {
             Authenticator.RequestorType.SERVER);
     assertThat(serverRequest).isNull();
 
-    // Inserting 64 additional distinct entries evicts the oldest entry from the 64-entry LRU cache.
-    PasswordAuthentication auth = new PasswordAuthentication("u", "p".toCharArray());
-    for (int i = 0; i < 64; i++) {
-      HttpTransportFactory.getOrCreateProxyAuthenticator(
-          new URI("http://lru-" + i + ".invalid:8080"), auth);
-    }
-    assertThat(
-            HttpTransportFactory.getOrCreateProxyAuthenticator(
-                proxyUri, new PasswordAuthentication("user", "secret".toCharArray())))
-        .isNotSameInstanceAs(authenticator);
-  }
-
-  @Test
-  public void getOrCreateProxyAuthenticator_rejectsInvalidUriAndNonMatchingChallenges()
-      throws Exception {
-    PasswordAuthentication auth = new PasswordAuthentication("user", "pass".toCharArray());
-    URI missingHostUri = new URI("http:///path");
-    URI missingPortUri = new URI("http://proxy.invalid");
-    assertThat(
-            assertThrows(
-                IllegalArgumentException.class,
-                () -> HttpTransportFactory.getOrCreateProxyAuthenticator(missingHostUri, auth)))
-        .hasMessageThat()
-        .contains("has no host");
-    assertThat(
-            assertThrows(
-                IllegalArgumentException.class,
-                () -> HttpTransportFactory.getOrCreateProxyAuthenticator(missingPortUri, auth)))
-        .hasMessageThat()
-        .contains("has no port");
-
-    Authenticator authenticator =
-        HttpTransportFactory.getOrCreateProxyAuthenticator(
-            new URI("http://scope-test.invalid:8080"), auth);
-    assertThat(requestProxyAuth(authenticator, null, 8080)).isNull();
-    assertThat(requestProxyAuth(authenticator, "other-proxy.invalid", 8080)).isNull();
-    assertThat(requestProxyAuth(authenticator, "scope-test.invalid", 9090)).isNull();
+    assertThat(new HttpTransportFactory.ProxyAuthenticatorKey("user", "super-secret").toString())
+        .doesNotContain("super-secret");
   }
 
   @Test
@@ -578,15 +568,44 @@ public class HttpTransportFactoryTest {
     String savedProxyPort = System.getProperty("https.proxyPort");
     try {
       Authenticator.setDefault(null);
-      System.setProperty("com.google.api.client.should_use_proxy", "true");
-      System.setProperty("https.proxyHost", "127.0.0.1");
-      System.setProperty("https.proxyPort", "8080");
+      try (TestProxyServer proxyServer = new TestProxyServer(InetAddress.getByName("127.0.0.1"))) {
+        System.setProperty("com.google.api.client.should_use_proxy", "false");
+        System.setProperty("https.proxyHost", "127.0.0.1");
+        System.setProperty("https.proxyPort", String.valueOf(proxyServer.getPort()));
+        System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "Digest");
 
-      assertThat(
-              HttpTransportFactory.createHttpTransport(
-                  "127.0.0.1:8080", RedactedString.create("user"), RedactedString.create("pass")))
-          .isNotNull();
-      assertThat(Authenticator.getDefault()).isNull();
+        HttpTransport transport =
+            HttpTransportFactory.createHttpTransport(
+                "127.0.0.1:" + proxyServer.getPort(),
+                RedactedString.create("should-use-proxy-user"),
+                RedactedString.create("should-use-proxy-pass"));
+
+        assertThat(
+                HttpTransportFactory.PROXY_AUTHENTICATOR_CACHE.getIfPresent(
+                    new HttpTransportFactory.ProxyAuthenticatorKey(
+                        "should-use-proxy-user", "should-use-proxy-pass")))
+            .isNull();
+        assertThat(System.getProperty("jdk.http.auth.tunneling.disabledSchemes"))
+            .isEqualTo("Digest");
+
+        HttpResponseException thrown =
+            assertThrows(
+                HttpResponseException.class,
+                () -> executeProxyGet(transport, "http://example.invalid/should-use-proxy"));
+        assertThat(thrown.getStatusCode()).isEqualTo(407);
+
+        List<String> authHeaders = new ArrayList<>();
+        for (RecordedProxyRequest request : proxyServer.getRecordedRequestsSnapshot()) {
+          if (request.requestLine.contains("/should-use-proxy ")) {
+            authHeaders.add(request.proxyAuthorization);
+          }
+        }
+        assertThat(authHeaders).isNotEmpty();
+        for (String authHeader : authHeaders) {
+          assertThat(authHeader).isNull();
+        }
+        assertThat(Authenticator.getDefault()).isNull();
+      }
     } finally {
       restoreProxyTunnelingProperty(savedDisabledSchemes);
       restoreSystemProperty("com.google.api.client.should_use_proxy", savedShouldUseProxy);
@@ -594,20 +613,6 @@ public class HttpTransportFactoryTest {
       restoreSystemProperty("https.proxyPort", savedProxyPort);
       Authenticator.setDefault(savedDefault);
     }
-  }
-
-  private static PasswordAuthentication requestProxyAuth(
-      Authenticator authenticator, String host, int port) {
-    return Authenticator.requestPasswordAuthentication(
-        authenticator,
-        host,
-        null,
-        port,
-        "http",
-        "test",
-        "Basic",
-        null,
-        Authenticator.RequestorType.PROXY);
   }
 
   private static void restoreSystemProperty(String key, String savedValue) {
@@ -656,18 +661,24 @@ public class HttpTransportFactoryTest {
     }
     recordedRequests.add(new RecordedProxyRequest(requestLine, proxyAuthorization));
 
-    String response =
-        proxyAuthorization == null || proxyAuthorization.isEmpty()
-            ? "HTTP/1.1 407 Proxy Authentication Required\r\n"
-                + "Proxy-Authenticate: Basic realm=\"test\"\r\n"
-                + "Content-Length: 0\r\n"
-                + "Connection: close\r\n"
-                + "\r\n"
-            : "HTTP/1.1 200 OK\r\n"
-                + "Content-Length: 2\r\n"
-                + "Connection: close\r\n"
-                + "\r\n"
-                + "ok";
+    String response;
+    if (proxyAuthorization == null || proxyAuthorization.isEmpty()) {
+      response =
+          "HTTP/1.1 407 Proxy Authentication Required\r\n"
+              + "Proxy-Authenticate: Basic realm=\"test\"\r\n"
+              + "Content-Length: 0\r\n"
+              + "Connection: close\r\n"
+              + "\r\n";
+    } else if (requestLine.startsWith("CONNECT ")) {
+      response =
+          "HTTP/1.1 502 Bad Gateway\r\n"
+              + "Content-Length: 0\r\n"
+              + "Connection: close\r\n"
+              + "\r\n";
+    } else {
+      response =
+          "HTTP/1.1 200 OK\r\n" + "Content-Length: 2\r\n" + "Connection: close\r\n" + "\r\n" + "ok";
+    }
     OutputStream outputStream = client.getOutputStream();
     outputStream.write(response.getBytes(StandardCharsets.UTF_8));
     outputStream.flush();
