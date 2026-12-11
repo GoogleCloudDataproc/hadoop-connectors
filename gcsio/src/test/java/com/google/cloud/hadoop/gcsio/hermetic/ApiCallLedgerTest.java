@@ -110,9 +110,10 @@ public final class ApiCallLedgerTest {
             jsonDataResponse(new StorageObject().setBucket(BUCKET).setName(OBJECT)));
 
     ApiCallLedger ledger =
-        new ApiCallLedger(request ->
-            request.setUnsuccessfulResponseHandler(
-                (req, resp, supportsRetry) -> resp.getStatusCode() == 500));
+        new ApiCallLedger(
+            request ->
+                request.setUnsuccessfulResponseHandler(
+                    (req, resp, supportsRetry) -> resp.getStatusCode() == 500));
     Storage storage =
         new Storage.Builder(transport, GsonFactory.getDefaultInstance(), ledger)
             .setApplicationName("api-call-ledger-test")

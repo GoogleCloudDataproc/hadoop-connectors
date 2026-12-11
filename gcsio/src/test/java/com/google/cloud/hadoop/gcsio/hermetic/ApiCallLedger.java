@@ -113,36 +113,38 @@ public final class ApiCallLedger implements HttpRequestInitializer {
     AtomicInteger attemptCounter = new AtomicInteger(0);
     AtomicReference<CallRecord> activeRecord = new AtomicReference<>();
 
-    request.setInterceptor(req -> {
-      if (existingExec != null) {
-        existingExec.intercept(req);
-      }
-      boolean isRetry = attemptCounter.getAndIncrement() > 0;
-      String method = effectiveMethod(req);
-      String url = req.getUrl().build();
-      RpcType rpcType = classifyHttpRequest(method, url);
-      long bytesWritten = safeContentLength(req.getContent());
-      CallRecord record =
-          new CallRecord(
-              rpcType,
-              method,
-              URI.create(url).getRawPath(),
-              /* isBatchSubOp= */ false,
-              isRetry,
-              bytesWritten);
-      activeRecord.set(record);
-      records.add(record);
-    });
+    request.setInterceptor(
+        req -> {
+          if (existingExec != null) {
+            existingExec.intercept(req);
+          }
+          boolean isRetry = attemptCounter.getAndIncrement() > 0;
+          String method = effectiveMethod(req);
+          String url = req.getUrl().build();
+          RpcType rpcType = classifyHttpRequest(method, url);
+          long bytesWritten = safeContentLength(req.getContent());
+          CallRecord record =
+              new CallRecord(
+                  rpcType,
+                  method,
+                  URI.create(url).getRawPath(),
+                  /* isBatchSubOp= */ false,
+                  isRetry,
+                  bytesWritten);
+          activeRecord.set(record);
+          records.add(record);
+        });
 
-    request.setResponseInterceptor(resp -> {
-      CallRecord current = activeRecord.get();
-      if (current != null) {
-        current.complete(resp.getStatusCode(), safeResponseLength(resp));
-      }
-      if (existingResp != null) {
-        existingResp.interceptResponse(resp);
-      }
-    });
+    request.setResponseInterceptor(
+        resp -> {
+          CallRecord current = activeRecord.get();
+          if (current != null) {
+            current.complete(resp.getStatusCode(), safeResponseLength(resp));
+          }
+          if (existingResp != null) {
+            existingResp.interceptResponse(resp);
+          }
+        });
   }
 
   /** Records a sub-operation executed inside a {@code POST /batch/storage/v1} payload. */
