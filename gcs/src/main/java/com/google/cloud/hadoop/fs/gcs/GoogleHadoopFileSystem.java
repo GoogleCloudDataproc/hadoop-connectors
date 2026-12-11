@@ -149,6 +149,7 @@ import org.apache.hadoop.security.token.Token;
 import org.apache.hadoop.util.LambdaUtils;
 import org.apache.hadoop.util.Progressable;
 import org.apache.hadoop.util.functional.CallableRaisingIOE;
+import org.apache.hadoop.util.functional.RemoteIterators;
 
 /**
  * GoogleHadoopFileSystem is rooted in a single bucket at initialization time; in this case, Hadoop
@@ -1290,6 +1291,51 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
       incrementStatistic(GhfsStatistic.INVOCATION_LIST_LOCATED_STATUS);
       return super.listLocatedStatus(f);
     }
+  }
+
+  /**
+   * Lists the statuses and block locations of files under {@code hadoopPath}.
+   *
+   * <p>When {@code recursive} is {@code true}, lists all objects under {@code hadoopPath/} with a
+   * flat prefix listing ({@code delimiter = null}) instead of calling {@link #listStatus(Path)} for
+   * every subdirectory. If nothing is under {@code hadoopPath/}, then {@code hadoopPath} is a file,
+   * an empty directory, or a missing path, and {@link FileSystem#listFiles(Path, boolean)} lists
+   * it. On non-HNS buckets where both a file {@code p} and objects under {@code p/} exist, {@code
+   * p} is listed as a directory.
+   */
+  @Override
+  public RemoteIterator<LocatedFileStatus> listFiles(Path hadoopPath, boolean recursive)
+      throws IOException {
+    checkArgument(hadoopPath != null, "hadoopPath must not be null");
+    checkOpen();
+    if (!recursive) {
+      return super.listFiles(hadoopPath, false);
+    }
+    logger.atFiner().log("listFiles(hadoopPath: %s, recursive: true)", hadoopPath);
+    URI dirPrefix = UriPaths.toDirectory(getGcsPath(hadoopPath));
+    List<FileInfo> fileInfos =
+        trackDurationWithTracing(
+            instrumentation,
+            globalStorageStatistics,
+            GhfsStatistic.INVOCATION_LIST_STATUS,
+            hadoopPath,
+            traceFactory,
+            () -> getGcsFs().listFileInfoForPrefix(dirPrefix, LIST_OPTIONS));
+    if (fileInfos.isEmpty()) {
+      // Nothing is under hadoopPath/, so hadoopPath is a file, an empty directory, or a missing
+      // path, and the prefix listing cannot tell these apart. The default listFiles resolves them
+      // as the FileSystem contract requires: it returns the file itself, an empty listing, or
+      // throws FileNotFoundException. Only this case makes a second call.
+      return super.listFiles(hadoopPath, /* recursive= */ true);
+    }
+    String userName = getUgiUserName();
+    return RemoteIterators.mappingRemoteIterator(
+        RemoteIterators.filteringRemoteIterator(
+            RemoteIterators.remoteIteratorFromIterable(fileInfos), info -> !info.isDirectory()),
+        info -> {
+          FileStatus status = getGoogleHadoopFileStatus(info, userName);
+          return new LocatedFileStatus(status, getFileBlockLocations(status, 0, status.getLen()));
+        });
   }
 
   @Override
