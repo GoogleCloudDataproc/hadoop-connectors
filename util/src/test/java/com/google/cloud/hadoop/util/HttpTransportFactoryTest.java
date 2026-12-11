@@ -65,13 +65,7 @@ public class HttpTransportFactoryTest {
 
   @Test
   public void testParseProxyAddressHttps() {
-    for (String address :
-        new String[] {
-          "https://foo-host:1234",
-          "HTTPS://foo-host:1234",
-          "https://user:secret@foo-host:1234",
-          "https://user:secret@proxy_host:1234"
-        }) {
+    for (String address : new String[] {"https://foo-host:1234", "HTTPS://foo-host:1234"}) {
       IllegalArgumentException thrown =
           assertThrows(
               address,
@@ -79,8 +73,29 @@ public class HttpTransportFactoryTest {
               () -> HttpTransportFactory.parseProxyAddress(address));
       assertThat(thrown).hasMessageThat().contains("HTTPS proxy address");
       assertThat(thrown).hasMessageThat().contains("not supported");
-      assertThat(thrown).hasMessageThat().doesNotContain("user");
-      assertThat(thrown).hasMessageThat().doesNotContain("secret");
+    }
+  }
+
+  @Test
+  public void parseProxyAddress_trimsWhitespaceAndTreatsBlankAsUnset() throws Exception {
+    assertThat(HttpTransportFactory.parseProxyAddress("  http://foo-host:1234  "))
+        .isEqualTo(getURI("http", "foo-host", 1234));
+    assertThat(HttpTransportFactory.parseProxyAddress("  foo-host:1234  "))
+        .isEqualTo(getURI(null, "foo-host", 1234));
+    assertThat(HttpTransportFactory.parseProxyAddress("")).isNull();
+    assertThat(HttpTransportFactory.parseProxyAddress("   ")).isNull();
+    assertThat(HttpTransportFactory.parseProxyAddress(null)).isNull();
+  }
+
+  @Test
+  public void parseProxyAddress_rejectsOutOfRangePort() {
+    for (String address : new String[] {"foo-host:0", "http://foo-host:70000"}) {
+      IllegalArgumentException thrown =
+          assertThrows(
+              address,
+              IllegalArgumentException.class,
+              () -> HttpTransportFactory.parseProxyAddress(address));
+      assertThat(thrown).hasMessageThat().contains("port must be between 1 and 65535");
     }
   }
 
@@ -124,47 +139,43 @@ public class HttpTransportFactoryTest {
   }
 
   @Test
-  public void createNetHttpTransportBuilder_rejectsHttpsProxyUri() {
-    IllegalArgumentException thrown =
-        assertThrows(
-            IllegalArgumentException.class,
-            () ->
-                HttpTransportFactory.createNetHttpTransportBuilder(
-                    URI.create("https://127.0.0.1:1234"),
-                    /* readTimeout= */ null,
-                    /* useSystemDefaultTrustStore= */ true));
-    assertThat(thrown).hasMessageThat().contains("HTTPS proxy address");
-  }
-
-  @Test
   public void createNetHttpTransportAndBuilder_rejectInvalidProxyUris() {
+    String embeddedCredentialsMessage =
+        "Proxy address must not contain '@' or embedded credentials; configure credentials using"
+            + " the proxy username and password properties instead.";
     String[][] cases = {
+      {
+        "https://127.0.0.1:1234",
+        "HTTPS proxy address 'https://127.0.0.1:1234' is not supported; "
+            + "only HTTP proxies are supported."
+      },
       {
         "HTTPS://127.0.0.1:1234",
         "HTTPS proxy address 'HTTPS://127.0.0.1:1234' is not supported; "
             + "only HTTP proxies are supported."
       },
-      {
-        "https://user:secret@127.0.0.1:1234",
-        "HTTPS proxy address 'https://127.0.0.1:1234' is not supported; "
-            + "only HTTP proxies are supported."
-      },
-      {
-        "https://user:secret@proxy_host:1234",
-        "HTTPS proxy address 'https://<redacted>' is not supported; "
-            + "only HTTP proxies are supported."
-      },
-      {
-        "https:user:secret@127.0.0.1:1234",
-        "HTTPS proxy address 'https://<redacted>' is not supported; "
-            + "only HTTP proxies are supported."
-      },
+      {"https://user:secret@127.0.0.1:1234", embeddedCredentialsMessage},
+      {"http://user:secret@127.0.0.1:1234", embeddedCredentialsMessage},
+      {"https:user:secret@127.0.0.1:1234", embeddedCredentialsMessage},
+      {"http://user%40:secret@127.0.0.1:1234", embeddedCredentialsMessage},
       {
         "socks5://127.0.0.1:1234",
         "HTTP proxy address 'socks5://127.0.0.1:1234' has invalid scheme 'socks5'."
       },
       {"http:///path", "Proxy address 'http:///path' has no host."},
-      {"http://127.0.0.1", "Proxy address 'http://127.0.0.1' has no port."}
+      {"http://127.0.0.1", "Proxy address 'http://127.0.0.1' has no port."},
+      {
+        "http://127.0.0.1:0",
+        "Proxy address 'http://127.0.0.1:0' has invalid port 0; port must be between 1 and 65535."
+      },
+      {
+        "http://127.0.0.1:70000",
+        "Proxy address 'http://127.0.0.1:70000' has invalid port 70000; "
+            + "port must be between 1 and 65535."
+      },
+      {"http://127.0.0.1:1234/path", "Invalid proxy address 'http://127.0.0.1:1234/path'."},
+      {"http://127.0.0.1:1234?q=1", "Invalid proxy address 'http://127.0.0.1:1234?q=1'."},
+      {"http://127.0.0.1:1234#frag", "Invalid proxy address 'http://127.0.0.1:1234#frag'."}
     };
 
     for (String[] testCase : cases) {
@@ -206,13 +217,14 @@ public class HttpTransportFactoryTest {
     try {
       System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "Basic");
       Authenticator.setDefault(sentinelAuthenticator);
+      PasswordAuthentication proxyAuth = new PasswordAuthentication("user", "pass".toCharArray());
       IllegalArgumentException thrown =
           assertThrows(
               IllegalArgumentException.class,
               () ->
                   HttpTransportFactory.createNetHttpTransport(
                       proxyUri,
-                      new PasswordAuthentication("user", "pass".toCharArray()),
+                      proxyAuth,
                       /* readTimeout= */ null,
                       /* useSystemDefaultTrustStore= */ true));
       assertThat(System.getProperty("jdk.http.auth.tunneling.disabledSchemes")).isEqualTo("Basic");
@@ -270,29 +282,28 @@ public class HttpTransportFactoryTest {
     assertThat(thrown)
         .hasMessageThat()
         .contains("Invalid proxy address 'foo-host-with-illegal-char^:1234'.");
-
-    IllegalArgumentException redactedThrown =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> HttpTransportFactory.parseProxyAddress("https://user:secret@bad^host:1234"));
-    assertThat(redactedThrown).hasMessageThat().doesNotContain("user");
-    assertThat(redactedThrown).hasMessageThat().doesNotContain("secret");
-    assertThat(redactedThrown).hasCauseThat().isNull();
   }
 
   @Test
-  public void testParseProxyAddressRedactsUserInfoOutsideAuthority() {
+  public void testParseProxyAddressRejectsEmbeddedCredentials() {
     for (String address :
         new String[] {
+          "https://user:secret@foo-host:1234",
+          "http://user:secret@foo-host:1234",
+          "user:secret@foo-host:1234",
+          "https://user:secret@bad^host:1234",
           "http:/user:secret@foo-host:1234",
-          "http://user:se/cret@foo-host:1234",
           "foo-host:1234/user:secret@other"
         }) {
       IllegalArgumentException thrown =
           assertThrows(
+              address,
               IllegalArgumentException.class,
               () -> HttpTransportFactory.parseProxyAddress(address));
-      assertThat(thrown).hasMessageThat().doesNotContain("cret");
+      assertThat(thrown).hasMessageThat().contains("proxy username and password properties");
+      assertThat(thrown).hasMessageThat().doesNotContain("user:secret");
+      assertThat(thrown).hasMessageThat().doesNotContain("secret");
+      assertThat(thrown).hasCauseThat().isNull();
     }
   }
 

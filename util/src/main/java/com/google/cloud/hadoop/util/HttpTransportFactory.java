@@ -45,6 +45,11 @@ import javax.net.ssl.SSLSocketFactory;
 /** Factory for creating HttpTransport types. */
 public class HttpTransportFactory {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+  private static final int MIN_PROXY_PORT = 1;
+  private static final int MAX_PROXY_PORT = 65535;
+  private static final String EMBEDDED_CREDENTIALS_ERROR =
+      "Proxy address must not contain '@' or embedded credentials; configure credentials using the"
+          + " proxy username and password properties instead.";
 
   /**
    * Create an {@link HttpTransport} with socketKeepAlive true
@@ -139,7 +144,11 @@ public class HttpTransportFactory {
       throws IOException {
     logger.atFiner().log(
         "createHttpTransport(%s, %s, %s, %s, %s)",
-        proxyAddress, proxyUsername, proxyPassword, readTimeout, useSystemDefaultTrustStore);
+        proxyAddress != null && proxyAddress.contains("@") ? "<redacted>" : proxyAddress,
+        proxyUsername,
+        proxyPassword,
+        readTimeout,
+        useSystemDefaultTrustStore);
     checkArgument(
         proxyAddress != null || (proxyUsername == null && proxyPassword == null),
         "if proxyAddress is null then proxyUsername and proxyPassword should be null too");
@@ -259,46 +268,34 @@ public class HttpTransportFactory {
   }
 
   /**
-   * Parses and validates an HTTP proxy address.
+   * Parses and validates an HTTP proxy address, trimming leading and trailing whitespace.
    *
    * @param proxyAddress The proxy address in the form {@code HOST:PORT} or {@code
-   *     http://HOST:PORT}, or {@code null}/empty if no proxy is configured.
+   *     http://HOST:PORT}, or {@code null}/blank if no proxy is configured.
    * @return The parsed proxy {@link URI}, or {@code null} when {@code proxyAddress} is {@code null}
-   *     or empty.
-   * @throws IllegalArgumentException If {@code proxyAddress} is not a valid URI, uses an {@code
-   *     https} or other non-{@code http} scheme, is missing a host or port, or contains any extra
-   *     URI component (user info, path, query, or fragment). A password supplied as URI user info
-   *     is never included in the exception message or its cause.
+   *     or blank after trimming.
+   * @throws IllegalArgumentException If {@code proxyAddress} is not a valid URI, contains {@code
+   *     '@'} or embedded credentials, uses an {@code https} or other non-{@code http} scheme, is
+   *     missing a host or port, has a port outside {@code 1..65535}, or contains any extra URI
+   *     component (path, query, or fragment).
    */
   @Nullable
   public static URI parseProxyAddress(@Nullable String proxyAddress) {
-    if (isNullOrEmpty(proxyAddress)) {
+    if (proxyAddress == null) {
       return null;
     }
-    boolean addedLeadingSlashes = !proxyAddress.contains("//");
-    String uriString = (addedLeadingSlashes ? "//" : "") + proxyAddress;
+    String trimmed = proxyAddress.trim();
+    if (trimmed.isEmpty()) {
+      return null;
+    }
+    checkArgument(trimmed.indexOf('@') < 0, EMBEDDED_CREDENTIALS_ERROR);
+    String uriString = (trimmed.contains("//") ? "" : "//") + trimmed;
     try {
       URI uri = new URI(uriString);
-      String safeProxyUri = formatProxyUriForError(uri);
-      if (addedLeadingSlashes && safeProxyUri.startsWith("//")) {
-        safeProxyUri = safeProxyUri.substring(2);
-      }
-      String scheme = uri.getScheme();
-      String host = uri.getHost();
-      int port = uri.getPort();
-      validateProxyScheme(scheme, safeProxyUri);
-      checkArgument(!isNullOrEmpty(host), "Proxy address '%s' has no host.", safeProxyUri);
-      checkArgument(port != -1, "Proxy address '%s' has no port.", safeProxyUri);
-      checkArgument(
-          uri.equals(new URI(scheme, null, host, port, null, null, null)),
-          "Invalid proxy address '%s'.",
-          safeProxyUri);
+      validateProxyUri(uri, trimmed);
       return uri;
     } catch (URISyntaxException e) {
-      // URISyntaxException's message echoes the raw input, so omit it as cause if '@' is present.
-      throw new IllegalArgumentException(
-          String.format("Invalid proxy address '%s'.", redactProxyAddressForError(proxyAddress)),
-          proxyAddress.contains("@") ? null : e);
+      throw new IllegalArgumentException(String.format("Invalid proxy address '%s'.", trimmed), e);
     }
   }
 
@@ -306,46 +303,36 @@ public class HttpTransportFactory {
     if (proxyUri == null) {
       return;
     }
-    String safeProxyUri = formatProxyUriForError(proxyUri);
-    validateProxyScheme(proxyUri.getScheme(), safeProxyUri);
+    validateProxyUri(proxyUri, proxyUri.toString());
+  }
+
+  private static void validateProxyUri(URI proxyUri, String proxyTarget) {
     checkArgument(
-        !isNullOrEmpty(proxyUri.getHost()), "Proxy address '%s' has no host.", safeProxyUri);
-    checkArgument(proxyUri.getPort() != -1, "Proxy address '%s' has no port.", safeProxyUri);
+        proxyUri.getRawUserInfo() == null
+            && proxyUri.toString().indexOf('@') < 0
+            && proxyTarget.indexOf('@') < 0,
+        EMBEDDED_CREDENTIALS_ERROR);
+    validateProxyScheme(proxyUri.getScheme(), proxyTarget);
+    checkArgument(
+        !isNullOrEmpty(proxyUri.getHost()), "Proxy address '%s' has no host.", proxyTarget);
+    int port = proxyUri.getPort();
+    checkArgument(port != -1, "Proxy address '%s' has no port.", proxyTarget);
+    checkArgument(
+        port >= MIN_PROXY_PORT && port <= MAX_PROXY_PORT,
+        "Proxy address '%s' has invalid port %s; port must be between %s and %s.",
+        proxyTarget,
+        port,
+        MIN_PROXY_PORT,
+        MAX_PROXY_PORT);
+    checkArgument(
+        isNullOrEmpty(proxyUri.getRawPath())
+            && proxyUri.getRawQuery() == null
+            && proxyUri.getRawFragment() == null,
+        "Invalid proxy address '%s'.",
+        proxyTarget);
   }
 
-  private static String redactProxyAddressForError(String proxyAddress) {
-    return proxyAddress.contains("@") ? "<redacted>" : proxyAddress;
-  }
-
-  private static String formatProxyUriForError(URI proxyUri) {
-    String uriString = proxyUri.toString();
-    if (!uriString.contains("@")) {
-      return uriString;
-    }
-    if (proxyUri.getRawUserInfo() != null) {
-      try {
-        String stripped =
-            new URI(
-                    proxyUri.getScheme(),
-                    /* userInfo= */ null,
-                    proxyUri.getHost(),
-                    proxyUri.getPort(),
-                    proxyUri.getPath(),
-                    proxyUri.getQuery(),
-                    proxyUri.getFragment())
-                .toString();
-        if (!stripped.contains("@")) {
-          return stripped;
-        }
-      } catch (URISyntaxException ignored) {
-        // Fall through to redacted placeholder below.
-      }
-    }
-    String scheme = proxyUri.getScheme();
-    return scheme != null ? String.format("%s://<redacted>", scheme) : "<redacted>";
-  }
-
-  private static void validateProxyScheme(@Nullable String scheme, Object proxyTarget) {
+  private static void validateProxyScheme(@Nullable String scheme, String proxyTarget) {
     if (isNullOrEmpty(scheme)) {
       return;
     }

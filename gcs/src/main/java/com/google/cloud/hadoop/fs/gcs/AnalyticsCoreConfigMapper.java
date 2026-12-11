@@ -35,6 +35,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -506,13 +507,12 @@ final class AnalyticsCoreConfigMapper {
 
   private static void mapProxyConfigs(
       Configuration config, String prefix, Map<String, String> map) {
-    String proxyAddress = PROXY_ADDRESS.get(config, config::get);
-    if (proxyAddress != null) {
-      String trimmed = proxyAddress.trim();
-      if (!trimmed.isEmpty()) {
-        HttpTransportFactory.parseProxyAddress(trimmed);
-        map.put(prefix + PROXY_ADDRESS_KEY, trimmed);
-      }
+    URI parsedProxy =
+        HttpTransportFactory.parseProxyAddress(PROXY_ADDRESS.get(config, config::get));
+    if (parsedProxy != null) {
+      map.put(
+          prefix + PROXY_ADDRESS_KEY,
+          (parsedProxy.getScheme() == null ? "" : "http://") + parsedProxy.getRawAuthority());
     }
     mapSecretProperty(config, map, PROXY_USERNAME, prefix + PROXY_USERNAME_KEY);
     mapSecretProperty(config, map, PROXY_PASSWORD, prefix + PROXY_PASSWORD_KEY);
