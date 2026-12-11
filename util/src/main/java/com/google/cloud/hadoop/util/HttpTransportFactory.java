@@ -49,6 +49,7 @@ import javax.net.ssl.SSLSocketFactory;
 public class HttpTransportFactory {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
   private static final int MAX_CACHED_PROXY_AUTHENTICATORS = 64;
+  private static final String SHOULD_USE_PROXY_PROPERTY = "com.google.api.client.should_use_proxy";
 
   // Bounded cache of proxy Authenticators keyed by credentials. Reusing one Authenticator per
   // credential set across transports provides two benefits on JDK 17:
@@ -216,7 +217,7 @@ public class HttpTransportFactory {
         proxyUri != null || proxyAuth == null,
         "if proxyUri is null than proxyAuth should be null too");
 
-    boolean shouldUseProxy = System.getProperty("com.google.api.client.should_use_proxy") != null;
+    boolean shouldUseProxy = isShouldUseProxyPropertySet();
     NetHttpTransport transport =
         createNetHttpTransportBuilder(
                 proxyUri, proxyAuth, readTimeout, useSystemDefaultTrustStore, shouldUseProxy)
@@ -240,7 +241,7 @@ public class HttpTransportFactory {
         /* proxyAuth= */ null,
         readTimeout,
         /* useSystemDefaultTrustStore= */ false,
-        System.getProperty("com.google.api.client.should_use_proxy") != null);
+        isShouldUseProxyPropertySet());
   }
 
   @VisibleForTesting
@@ -252,7 +253,11 @@ public class HttpTransportFactory {
         /* proxyAuth= */ null,
         readTimeout,
         useSystemDefaultTrustStore,
-        System.getProperty("com.google.api.client.should_use_proxy") != null);
+        isShouldUseProxyPropertySet());
+  }
+
+  private static boolean isShouldUseProxyPropertySet() {
+    return System.getProperty(SHOULD_USE_PROXY_PROPERTY) != null;
   }
 
   private static NetHttpTransport.Builder createNetHttpTransportBuilder(
@@ -282,9 +287,10 @@ public class HttpTransportFactory {
       Proxy proxy = new Proxy(Proxy.Type.HTTP, proxySocketAddress);
       if (shouldUseProxy) {
         logger.atWarning().log(
-            "System property com.google.api.client.should_use_proxy is set; any non-null value"
+            "System property %s is set; any non-null value"
                 + " causes NetHttpTransport to use https.proxyHost/https.proxyPort and ignore"
-                + " both the configured proxy address and any proxy credentials.");
+                + " both the configured proxy address and any proxy credentials.",
+            SHOULD_USE_PROXY_PROPERTY);
         builder.setProxy(proxy);
       } else if (proxyAuth != null) {
         Authenticator proxyAuthenticator = getOrCreateProxyAuthenticator(proxyAuth);
