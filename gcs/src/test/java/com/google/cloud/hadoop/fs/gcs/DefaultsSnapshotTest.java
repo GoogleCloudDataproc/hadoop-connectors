@@ -106,6 +106,9 @@ public final class DefaultsSnapshotTest {
     assertThat(gcs.isTraceLogEnabled()).isFalse();
     assertThat(gcs.isOperationTraceLogEnabled()).isFalse();
     assertThat(gcs.getRequesterPaysOptions().getMode()).isEqualTo(RequesterPaysMode.DISABLED);
+    // Pins current HadoopConfigurationProperty.getStringCollection behavior, which splits an empty
+    // default string via Splitter.on(',') without omitEmptyStrings(), yielding [""].
+    // TODO: Update to isEmpty() if HadoopConfigurationProperty.getStringCollection is fixed.
     assertThat(gcs.getRequesterPaysOptions().getBuckets()).containsExactly("");
   }
 
@@ -152,6 +155,9 @@ public final class DefaultsSnapshotTest {
     assertThat(write.getGrpcWriteMessageTimeout()).isEqualTo(Duration.ofSeconds(3));
     assertThat(write.getGrpcWriteTimeout()).isEqualTo(Duration.ofMinutes(10));
     assertThat(write.getUploadType()).isEqualTo(UploadType.CHUNK_UPLOAD);
+    // Pins current HadoopConfigurationProperty.getStringCollection behavior (Splitter.on(',')
+    // without omitEmptyStrings() on an empty default string yields [""]).
+    // TODO: Update to isEmpty() if HadoopConfigurationProperty.getStringCollection is fixed.
     assertThat(write.getTemporaryPaths()).containsExactly("");
     assertThat(write.getPCUBufferCount()).isEqualTo(1);
     assertThat(write.getPCUBufferCapacity()).isEqualTo(32 * 1024 * 1024);
