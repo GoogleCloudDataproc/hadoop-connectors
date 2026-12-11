@@ -162,7 +162,7 @@ public final class HermeticHttpTransport extends HttpTransport {
               name,
               body,
               headers.get("content-type"),
-              /* contentEncoding= */ null,
+              headers.get("content-encoding"),
               /* metadata= */ null,
               ifGenMatch,
               ifMetaMatch);
@@ -178,15 +178,14 @@ public final class HermeticHttpTransport extends HttpTransport {
     if (rangeHeader != null) {
       Matcher matcher = RANGE_PATTERN.matcher(rangeHeader.trim());
       if (matcher.matches()) {
-        int start = Integer.parseInt(matcher.group(1));
-        int end =
-            matcher.group(2).isEmpty()
-                ? total - 1
-                : Math.min(Integer.parseInt(matcher.group(2)), total - 1);
-        if (total == 0 || start >= total || end < start) {
+        long startLong = Long.parseLong(matcher.group(1));
+        long endLong = matcher.group(2).isEmpty() ? total - 1L : Long.parseLong(matcher.group(2));
+        if (total == 0 || startLong >= total || endLong < startLong) {
           return errorResponse(
               416, "requestedRangeNotSatisfiable", "Invalid range: " + rangeHeader);
         }
+        int start = (int) startLong;
+        int end = (int) Math.min(endLong, total - 1L);
         byte[] slice = Arrays.copyOfRange(data, start, end + 1);
         return new MockLowLevelHttpResponse()
             .setStatusCode(206)
@@ -331,6 +330,9 @@ public final class HermeticHttpTransport extends HttpTransport {
     public LowLevelHttpResponse execute() throws IOException {
       if (getContentType() != null && !headers.containsKey("content-type")) {
         headers.put("content-type", getContentType());
+      }
+      if (getContentEncoding() != null && !headers.containsKey("content-encoding")) {
+        headers.put("content-encoding", getContentEncoding());
       }
       byte[] body = new byte[0];
       if (getStreamingContent() != null) {
