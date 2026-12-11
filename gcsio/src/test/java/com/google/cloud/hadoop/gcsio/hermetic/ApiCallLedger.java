@@ -293,9 +293,9 @@ public final class ApiCallLedger implements HttpRequestInitializer {
   }
 
   private static String effectiveMethod(HttpRequest request) {
-    Object override = request.getHeaders().get("X-HTTP-Method-Override");
-    if (override instanceof String && !((String) override).isEmpty()) {
-      return (String) override;
+    String override = request.getHeaders().getFirstHeaderStringValue("X-HTTP-Method-Override");
+    if (override != null && !override.isEmpty()) {
+      return override;
     }
     return request.getRequestMethod();
   }
