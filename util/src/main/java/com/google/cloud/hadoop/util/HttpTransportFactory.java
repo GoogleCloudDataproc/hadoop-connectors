@@ -24,10 +24,13 @@ import com.google.api.client.googleapis.GoogleUtils;
 import com.google.api.client.http.HttpTransport;
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import com.google.common.flogger.GoogleLogger;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Authenticator;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.PasswordAuthentication;
@@ -45,6 +48,19 @@ import javax.net.ssl.SSLSocketFactory;
 /** Factory for creating HttpTransport types. */
 public class HttpTransportFactory {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+  private static final int MAX_CACHED_PROXY_AUTHENTICATORS = 64;
+  private static final String SHOULD_USE_PROXY_PROPERTY = "com.google.api.client.should_use_proxy";
+
+  // Bounded cache of proxy Authenticators keyed by credentials. Reusing one Authenticator per
+  // credential set across transports provides two benefits on JDK 17:
+  // 1. Bounds growth of the JDK's static AuthCacheValue cache (up to 64 active credential sets).
+  // 2. Enables preemptive CONNECT proxy auth across new transports (note that HTTPS
+  //    KeepAliveCache entries are still not shared across transports because KeepAliveKey
+  //    compares SSLSocketFactory by identity and each transport allocates a new
+  //    CustomSslSocketFactory).
+  @VisibleForTesting
+  static final Cache<ProxyAuthenticatorKey, Authenticator> PROXY_AUTHENTICATOR_CACHE =
+      CacheBuilder.newBuilder().maximumSize(MAX_CACHED_PROXY_AUTHENTICATORS).build();
 
   /**
    * Create an {@link HttpTransport} with socketKeepAlive true
@@ -201,24 +217,19 @@ public class HttpTransportFactory {
         proxyUri != null || proxyAuth == null,
         "if proxyUri is null than proxyAuth should be null too");
 
-    if (proxyAuth != null) {
-      // Enable "Basic" authentication on JDK 8+
+    boolean shouldUseProxy = isShouldUseProxyPropertySet();
+    NetHttpTransport transport =
+        createNetHttpTransportBuilder(
+                proxyUri, proxyAuth, readTimeout, useSystemDefaultTrustStore, shouldUseProxy)
+            .build();
+    if (proxyAuth != null && !shouldUseProxy) {
+      // Best-effort enablement of "Basic" proxy tunneling on JDK 8+: mutates a JVM-wide
+      // networking property read once during HttpURLConnection class initialization, so callers
+      // requiring Basic HTTPS proxy tunneling after an earlier HTTP connection should pass
+      // -Djdk.http.auth.tunneling.disabledSchemes= at JVM startup.
       System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "");
-      Authenticator.setDefault(
-          new Authenticator() {
-            @Nullable
-            @Override
-            protected PasswordAuthentication getPasswordAuthentication() {
-              if (getRequestorType() == RequestorType.PROXY
-                  && getRequestingHost().equalsIgnoreCase(proxyUri.getHost())
-                  && getRequestingPort() == proxyUri.getPort()) {
-                return proxyAuth;
-              }
-              return null;
-            }
-          });
     }
-    return createNetHttpTransportBuilder(proxyUri, readTimeout, useSystemDefaultTrustStore).build();
+    return transport;
   }
 
   @VisibleForTesting
@@ -226,13 +237,39 @@ public class HttpTransportFactory {
       @Nullable URI proxyUri, @Nullable Duration readTimeout)
       throws IOException, GeneralSecurityException {
     return createNetHttpTransportBuilder(
-        proxyUri, readTimeout, /* useSystemDefaultTrustStore= */ false);
+        proxyUri,
+        /* proxyAuth= */ null,
+        readTimeout,
+        /* useSystemDefaultTrustStore= */ false,
+        isShouldUseProxyPropertySet());
   }
 
   @VisibleForTesting
   static NetHttpTransport.Builder createNetHttpTransportBuilder(
       @Nullable URI proxyUri, @Nullable Duration readTimeout, boolean useSystemDefaultTrustStore)
       throws IOException, GeneralSecurityException {
+    return createNetHttpTransportBuilder(
+        proxyUri,
+        /* proxyAuth= */ null,
+        readTimeout,
+        useSystemDefaultTrustStore,
+        isShouldUseProxyPropertySet());
+  }
+
+  private static boolean isShouldUseProxyPropertySet() {
+    return System.getProperty(SHOULD_USE_PROXY_PROPERTY) != null;
+  }
+
+  private static NetHttpTransport.Builder createNetHttpTransportBuilder(
+      @Nullable URI proxyUri,
+      @Nullable PasswordAuthentication proxyAuth,
+      @Nullable Duration readTimeout,
+      boolean useSystemDefaultTrustStore,
+      boolean shouldUseProxy)
+      throws IOException, GeneralSecurityException {
+    checkArgument(
+        proxyUri != null || proxyAuth == null,
+        "if proxyUri is null than proxyAuth should be null too");
     // Default Google endpoints pin to Google's bundled certificate trust store. Custom endpoints
     // (e.g. Trusted Partner Cloud / non-default universe domains) use a CA that is not part of that
     // bundle, so fall back to the JVM's default trust store for them.
@@ -243,14 +280,77 @@ public class HttpTransportFactory {
     SSLSocketFactory wrappedSslSocketFactory =
         requireNonNullElseGet(
             builder.getSslSocketFactory(), HttpsURLConnection::getDefaultSSLSocketFactory);
-    return builder
-        .setSslSocketFactory(new CustomSslSocketFactory(wrappedSslSocketFactory, readTimeout))
-        .setProxy(
-            proxyUri == null
-                ? null
-                : new Proxy(
-                    Proxy.Type.HTTP,
-                    new InetSocketAddress(proxyUri.getHost(), proxyUri.getPort())));
+    builder.setSslSocketFactory(new CustomSslSocketFactory(wrappedSslSocketFactory, readTimeout));
+    if (proxyUri != null) {
+      InetSocketAddress proxySocketAddress =
+          new InetSocketAddress(proxyUri.getHost(), proxyUri.getPort());
+      Proxy proxy = new Proxy(Proxy.Type.HTTP, proxySocketAddress);
+      if (shouldUseProxy) {
+        logger.atWarning().log(
+            "System property %s is set; any non-null value"
+                + " causes NetHttpTransport to use https.proxyHost/https.proxyPort and ignore"
+                + " both the configured proxy address and any proxy credentials.",
+            SHOULD_USE_PROXY_PROPERTY);
+        builder.setProxy(proxy);
+      } else if (proxyAuth != null) {
+        Authenticator proxyAuthenticator = getOrCreateProxyAuthenticator(proxyAuth);
+        // Leave builder.setProxy unset because NetHttpTransport.Builder.build() ignores
+        // connectionFactory whenever proxy is non-null.
+        builder.setConnectionFactory(
+            url -> {
+              HttpURLConnection connection = (HttpURLConnection) url.openConnection(proxy);
+              try {
+                connection.setAuthenticator(proxyAuthenticator);
+              } catch (UnsupportedOperationException e) {
+                connection.disconnect();
+                throw new IOException(
+                    "Per-connection proxy authentication is not supported by the active"
+                        + " HttpURLConnection handler: "
+                        + connection.getClass().getName(),
+                    e);
+              }
+              return connection;
+            });
+      } else {
+        builder.setProxy(proxy);
+      }
+    }
+    return builder;
+  }
+
+  @VisibleForTesting
+  static Authenticator getOrCreateProxyAuthenticator(PasswordAuthentication proxyAuth) {
+    return PROXY_AUTHENTICATOR_CACHE
+        .asMap()
+        .computeIfAbsent(
+            ProxyAuthenticatorKey.from(proxyAuth), HttpTransportFactory::createProxyAuthenticator);
+  }
+
+  private static Authenticator createProxyAuthenticator(ProxyAuthenticatorKey key) {
+    return new Authenticator() {
+      @Nullable
+      @Override
+      protected PasswordAuthentication getPasswordAuthentication() {
+        if (getRequestorType() == RequestorType.PROXY) {
+          return new PasswordAuthentication(key.username(), key.password().toCharArray());
+        }
+        return null;
+      }
+    };
+  }
+
+  @VisibleForTesting
+  record ProxyAuthenticatorKey(@Nullable String username, String password) {
+    static ProxyAuthenticatorKey from(PasswordAuthentication proxyAuth) {
+      char[] rawPassword = proxyAuth.getPassword();
+      return new ProxyAuthenticatorKey(
+          proxyAuth.getUserName(), rawPassword != null ? new String(rawPassword) : "");
+    }
+
+    @Override
+    public String toString() {
+      return "ProxyAuthenticatorKey[username=" + username + ", password=<redacted>]";
+    }
   }
 
   /**
