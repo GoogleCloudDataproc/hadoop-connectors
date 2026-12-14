@@ -25,6 +25,7 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions.ClientT
 import com.google.cloud.hadoop.util.HadoopConfigurationProperty;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration.AuthenticationType;
+import com.google.cloud.hadoop.util.HttpTransportFactory;
 import com.google.cloud.hadoop.util.RedactedString;
 import com.google.cloud.hadoop.util.RequesterPaysOptions.RequesterPaysMode;
 import com.google.common.annotations.VisibleForTesting;
@@ -34,6 +35,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -505,7 +507,13 @@ final class AnalyticsCoreConfigMapper {
 
   private static void mapProxyConfigs(
       Configuration config, String prefix, Map<String, String> map) {
-    mapStringProperty(config, map, PROXY_ADDRESS, prefix + PROXY_ADDRESS_KEY);
+    URI parsedProxy =
+        HttpTransportFactory.parseProxyAddress(PROXY_ADDRESS.get(config, config::get));
+    if (parsedProxy != null) {
+      map.put(
+          prefix + PROXY_ADDRESS_KEY,
+          (parsedProxy.getScheme() == null ? "" : "http://") + parsedProxy.getRawAuthority());
+    }
     mapSecretProperty(config, map, PROXY_USERNAME, prefix + PROXY_USERNAME_KEY);
     mapSecretProperty(config, map, PROXY_PASSWORD, prefix + PROXY_PASSWORD_KEY);
   }

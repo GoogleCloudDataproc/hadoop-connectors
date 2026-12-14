@@ -517,6 +517,41 @@ public class AnalyticsCoreConfigMapperTest {
   }
 
   @Test
+  public void mapConfigs_proxyAddress_rejectsHttpsAndInvalidSchemesAndMapsHttp() {
+    for (String invalid : new String[] {"https://proxy-host:1234", "  https://proxy-host:1234  "}) {
+      Configuration config = new Configuration(/* loadDefaults= */ false);
+      config.set("fs.gs.proxy.address", invalid);
+
+      IllegalArgumentException thrown =
+          assertThrows(
+              "proxyAddress=" + invalid,
+              IllegalArgumentException.class,
+              () -> AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs."));
+      assertThat(thrown).hasMessageThat().contains("HTTPS proxy address");
+    }
+
+    String[][] validCases = {
+      {"proxy-host:1234", "proxy-host:1234"},
+      {"http://proxy-host:1234", "http://proxy-host:1234"},
+      {"  http://proxy-host:1234  ", "http://proxy-host:1234"},
+      {"HTTP://proxy-host:1234", "http://proxy-host:1234"}
+    };
+    for (String[] testCase : validCases) {
+      Configuration config = new Configuration(/* loadDefaults= */ false);
+      config.set("fs.gs.proxy.address", testCase[0]);
+
+      Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+      assertThat(mapped)
+          .containsEntry("fs.gs." + AnalyticsCoreConfigMapper.PROXY_ADDRESS_KEY, testCase[1]);
+    }
+
+    Configuration blankConfig = new Configuration(/* loadDefaults= */ false);
+    blankConfig.set("fs.gs.proxy.address", "   ");
+    assertThat(AnalyticsCoreConfigMapper.mapConfigs(blankConfig, "fs.gs."))
+        .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.PROXY_ADDRESS_KEY);
+  }
+
+  @Test
   public void mapConfigs_resolvesProxyPasswordFromCredentialProvider() throws Exception {
     Configuration config = new Configuration();
     config.set(
