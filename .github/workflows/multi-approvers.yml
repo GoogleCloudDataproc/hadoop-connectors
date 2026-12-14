@@ -9,18 +9,13 @@ on:
       - 'reopened'
       - 'synchronize'
       - 'ready_for_review'
-      - 'review_requested'
-      - 'review_request_removed'
 
 # Ensure only one run per PR is active to reduce API consumption
 concurrency:
   group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
   cancel-in-progress: true
 
-permissions:
-  actions: 'write'
-  contents: 'read'
-  pull-requests: 'read'
+permissions: {}
 
 jobs:
   multi-approvers:
