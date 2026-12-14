@@ -688,6 +688,88 @@ public class GoogleCloudStorageClientTest {
   }
 
   @Test
+  public void composeObjects_withKmsKeyName_setsKmsKeyOnRequest() throws Exception {
+    mockStorage.addResponse(TEST_OBJECT);
+    mockStorage.addResponse(TEST_OBJECT);
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(TEST_BUCKET_NAME, "object1"),
+            new StorageResourceId(TEST_BUCKET_NAME, "object2"));
+    StorageResourceId destination = new StorageResourceId(TEST_BUCKET_NAME, TEST_OBJECT_NAME);
+    String kmsKeyName = "projects/test-project/locations/us/keyRings/test-ring/cryptoKeys/test-key";
+
+    try (FakeServer fakeServer = FakeServer.of(mockStorage)) {
+      GoogleCloudStorage gcs =
+          mockedGcsClientImpl(transport, fakeServer.getGrpcStorageOptions().getService());
+
+      gcs.composeObjects(
+          sources, destination, CreateObjectOptions.builder().setKmsKeyName(kmsKeyName).build());
+    }
+
+    // First request is getObject (getWriteGeneration), second is compose
+    assertThat(mockStorage.getRequests()).hasSize(2);
+
+    ComposeObjectRequest actualRequest = (ComposeObjectRequest) mockStorage.getRequests().get(1);
+    assertThat(actualRequest.hasIfGenerationMatch()).isTrue();
+    assertThat(actualRequest.getIfGenerationMatch()).isEqualTo(GENERATION);
+    assertThat(actualRequest.getKmsKey()).isEqualTo(kmsKeyName);
+  }
+
+  @Test
+  public void composeObjects_withoutKmsKeyName_doesNotSetKmsKeyOnRequest() throws Exception {
+    mockStorage.addResponse(TEST_OBJECT);
+    mockStorage.addResponse(TEST_OBJECT);
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(TEST_BUCKET_NAME, "object1"),
+            new StorageResourceId(TEST_BUCKET_NAME, "object2"));
+    StorageResourceId destination = new StorageResourceId(TEST_BUCKET_NAME, TEST_OBJECT_NAME);
+
+    try (FakeServer fakeServer = FakeServer.of(mockStorage)) {
+      GoogleCloudStorage gcs =
+          mockedGcsClientImpl(transport, fakeServer.getGrpcStorageOptions().getService());
+
+      gcs.composeObjects(sources, destination, CreateObjectOptions.builder().build());
+    }
+
+    // First request is getObject (getWriteGeneration), second is compose
+    assertThat(mockStorage.getRequests()).hasSize(2);
+
+    ComposeObjectRequest actualRequest = (ComposeObjectRequest) mockStorage.getRequests().get(1);
+    assertThat(actualRequest.hasIfGenerationMatch()).isTrue();
+    assertThat(actualRequest.getIfGenerationMatch()).isEqualTo(GENERATION);
+    assertThat(actualRequest.getKmsKey()).isEmpty();
+  }
+
+  @Test
+  public void composeObjects_withWhitespaceKmsKeyName_setsKmsKeyOnRequest() throws Exception {
+    mockStorage.addResponse(TEST_OBJECT);
+    mockStorage.addResponse(TEST_OBJECT);
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(TEST_BUCKET_NAME, "object1"),
+            new StorageResourceId(TEST_BUCKET_NAME, "object2"));
+    StorageResourceId destination = new StorageResourceId(TEST_BUCKET_NAME, TEST_OBJECT_NAME);
+
+    // Forward non-null values as-is to match write channels; whitespace avoids proto3 default "".
+    try (FakeServer fakeServer = FakeServer.of(mockStorage)) {
+      GoogleCloudStorage gcs =
+          mockedGcsClientImpl(transport, fakeServer.getGrpcStorageOptions().getService());
+
+      gcs.composeObjects(
+          sources, destination, CreateObjectOptions.builder().setKmsKeyName("   ").build());
+    }
+
+    // First request is getObject (getWriteGeneration), second is compose
+    assertThat(mockStorage.getRequests()).hasSize(2);
+
+    ComposeObjectRequest actualRequest = (ComposeObjectRequest) mockStorage.getRequests().get(1);
+    assertThat(actualRequest.hasIfGenerationMatch()).isTrue();
+    assertThat(actualRequest.getIfGenerationMatch()).isEqualTo(GENERATION);
+    assertThat(actualRequest.getKmsKey()).isEqualTo("   ");
+  }
+
+  @Test
   public void compose_throwsException() throws Exception {
     mockStorage.addResponse(TEST_OBJECT);
     mockStorage.addException(new StatusRuntimeException(Status.INVALID_ARGUMENT));
