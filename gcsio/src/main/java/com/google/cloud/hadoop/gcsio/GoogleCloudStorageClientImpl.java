@@ -1669,6 +1669,15 @@ public class GoogleCloudStorageClientImpl extends ForwardingGoogleCloudStorage
                 inputId, destination));
       }
     }
+    List<BlobTargetOption> targetOptions = new ArrayList<>();
+    targetOptions.add(
+        BlobTargetOption.generationMatch(
+            destination.hasGenerationId()
+                ? destination.getGenerationId()
+                : getWriteGeneration(destination, true)));
+    if (options.getKmsKeyName() != null) {
+      targetOptions.add(BlobTargetOption.kmsKeyName(options.getKmsKeyName()));
+    }
     ComposeRequest request =
         ComposeRequest.newBuilder()
             .addSource(
@@ -1679,11 +1688,7 @@ public class GoogleCloudStorageClientImpl extends ForwardingGoogleCloudStorage
                     .setContentEncoding(options.getContentEncoding())
                     .setMetadata(encodeMetadata(options.getMetadata()))
                     .build())
-            .setTargetOptions(
-                BlobTargetOption.generationMatch(
-                    destination.hasGenerationId()
-                        ? destination.getGenerationId()
-                        : getWriteGeneration(destination, true)))
+            .setTargetOptions(targetOptions)
             .setDeleteSourceObjects(options.isDeleteSourceObjects())
             .build();
 

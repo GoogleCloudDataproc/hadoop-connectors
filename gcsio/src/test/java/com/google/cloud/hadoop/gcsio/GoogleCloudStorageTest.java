@@ -3909,6 +3909,91 @@ public class GoogleCloudStorageTest {
   }
 
   @Test
+  public void testComposeObjects_withKmsKeyName() throws Exception {
+    String destination = "composedObject";
+    StorageResourceId destinationId = new StorageResourceId(BUCKET_NAME, destination);
+    StorageObject destinationObject = newStorageObject(BUCKET_NAME, destination);
+
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(BUCKET_NAME, "object1"),
+            new StorageResourceId(BUCKET_NAME, "object2"));
+
+    MockHttpTransport transport =
+        mockTransport(jsonDataResponse(destinationObject), jsonDataResponse(destinationObject));
+
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    String kmsKeyName = "projects/test-project/locations/us/keyRings/test-ring/cryptoKeys/test-key";
+    gcs.composeObjects(
+        sources, destinationId, CreateObjectOptions.builder().setKmsKeyName(kmsKeyName).build());
+
+    // First request is get (getWriteGeneration), second is compose
+    List<HttpRequest> requests = trackingRequestInitializerWithRetries.getAllRequests();
+    assertThat(requests).hasSize(2);
+    assertThat(requests.get(1).getUrl().getFirst("kmsKeyName")).isEqualTo(kmsKeyName);
+  }
+
+  @Test
+  public void testComposeObjects_withoutKmsKeyName() throws Exception {
+    String destination = "composedObject";
+    StorageResourceId destinationId = new StorageResourceId(BUCKET_NAME, destination);
+    StorageObject destinationObject = newStorageObject(BUCKET_NAME, destination);
+
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(BUCKET_NAME, "object1"),
+            new StorageResourceId(BUCKET_NAME, "object2"));
+
+    MockHttpTransport transport =
+        mockTransport(jsonDataResponse(destinationObject), jsonDataResponse(destinationObject));
+
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    gcs.composeObjects(sources, destinationId, CreateObjectOptions.builder().build());
+
+    // First request is get (getWriteGeneration), second is compose without kmsKeyName
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(
+            getRequestString(BUCKET_NAME, destination),
+            composeRequestString(
+                BUCKET_NAME,
+                destination,
+                toIntExact(destinationObject.getGeneration()),
+                /* replaceGenerationId= */ false))
+        .inOrder();
+  }
+
+  @Test
+  public void testComposeObjects_withEmptyKmsKeyName() throws Exception {
+    String destination = "composedObject";
+    StorageResourceId destinationId = new StorageResourceId(BUCKET_NAME, destination);
+    StorageObject destinationObject = newStorageObject(BUCKET_NAME, destination);
+
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(BUCKET_NAME, "object1"),
+            new StorageResourceId(BUCKET_NAME, "object2"));
+
+    MockHttpTransport transport =
+        mockTransport(jsonDataResponse(destinationObject), jsonDataResponse(destinationObject));
+
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    // Non-null values are forwarded as-is to match the write channels.
+    gcs.composeObjects(
+        sources, destinationId, CreateObjectOptions.builder().setKmsKeyName("").build());
+
+    // First request is get (getWriteGeneration), second is compose
+    List<HttpRequest> requests = trackingRequestInitializerWithRetries.getAllRequests();
+    assertThat(requests).hasSize(2);
+    assertThat(requests.get(1).getUrl().getFirst("kmsKeyName")).isEqualTo("");
+  }
+
+  @Test
   public void testCompose_doesNotSetDeleteSourceObjects() throws Exception {
     List<String> sources = ImmutableList.of("object1", "object2");
     StorageObject storageObject = newStorageObject(BUCKET_NAME, OBJECT_NAME);
