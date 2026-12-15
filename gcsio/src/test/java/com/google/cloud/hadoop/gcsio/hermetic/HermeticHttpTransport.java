@@ -33,6 +33,7 @@ import com.google.api.services.storage.model.StorageObject;
 import com.google.cloud.hadoop.gcsio.hermetic.HermeticGcsStore.StoreException;
 import com.google.cloud.hadoop.gcsio.hermetic.HermeticGcsStore.StoredObject;
 import com.google.common.collect.ImmutableList;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -43,6 +44,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 import javax.annotation.Nullable;
 
 /**
@@ -78,7 +80,8 @@ public final class HermeticHttpTransport extends HttpTransport {
 
     try {
       if ("POST".equals(method) && "/storage/v1/b".equals(path)) {
-        Bucket req = JSON_FACTORY.fromString(new String(body, UTF_8), Bucket.class);
+        byte[] jsonBody = maybeGunzip(body, headers.get("content-encoding"));
+        Bucket req = JSON_FACTORY.fromString(new String(jsonBody, UTF_8), Bucket.class);
         boolean hns =
             req.getHierarchicalNamespace() != null
                 && Boolean.TRUE.equals(req.getHierarchicalNamespace().getEnabled());
@@ -122,7 +125,7 @@ public final class HermeticHttpTransport extends HttpTransport {
         }
       }
 
-      return errorResponse(501, "notImplemented", "Unsupported route: " + method + " " + path);
+      throw new UnsupportedOperationException("Unsupported route: " + method + " " + path);
     } catch (StoreException e) {
       return errorResponse(e.getStatusCode(), e.getReason(), e.getMessage());
     }
@@ -168,7 +171,19 @@ public final class HermeticHttpTransport extends HttpTransport {
               ifMetaMatch);
       return jsonResponse(200, stored.toStorageObject());
     }
-    return errorResponse(501, "notImplemented", "Unsupported uploadType: " + uploadType);
+    throw new UnsupportedOperationException("Unsupported uploadType: " + uploadType);
+  }
+
+  private static byte[] maybeGunzip(byte[] body, @Nullable String contentEncoding)
+      throws IOException {
+    if (body.length == 0
+        || contentEncoding == null
+        || !"gzip".equalsIgnoreCase(contentEncoding.trim())) {
+      return body;
+    }
+    try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
+      return gzip.readAllBytes();
+    }
   }
 
   private static LowLevelHttpResponse buildMediaResponse(

@@ -118,6 +118,38 @@ public final class HermeticGcsCoreTest {
   }
 
   @Test
+  public void createGetAndDeleteBucket_throughGoogleCloudStorageImpl() throws IOException {
+    String createdBucket = "hermetic-created-bucket";
+    StorageResourceId bucketId = new StorageResourceId(createdBucket);
+
+    gcs.createBucket(createdBucket);
+    assertThat(gcs.getItemInfo(bucketId).exists()).isTrue();
+
+    gcs.deleteBuckets(ImmutableList.of(createdBucket));
+    assertThat(gcs.getItemInfo(bucketId).exists()).isFalse();
+  }
+
+  @Test
+  public void unsupportedRouteAndUploadType_failFastWithoutRetry() throws IOException {
+    assertThrows(
+        UnsupportedOperationException.class, () -> gcs.listObjectInfo(BUCKET, /* prefix= */ null));
+
+    GoogleCloudStorageImpl resumableGcs =
+        mockedGcsImpl(
+            GoogleCloudStorageOptions.builder()
+                .setAppName("hermetic-core-test")
+                .setProjectId("test-project")
+                .build(),
+            new HermeticHttpTransport(store));
+    WritableByteChannel channel =
+        resumableGcs.create(
+            new StorageResourceId(BUCKET, "resumable.txt"), CreateObjectOptions.DEFAULT_OVERWRITE);
+    channel.write(ByteBuffer.wrap("data".getBytes(UTF_8)));
+    IOException uploadError = assertThrows(IOException.class, channel::close);
+    assertThat(uploadError).hasCauseThat().isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
   public void storePreconditionsAndRenamePrefix() {
     HermeticGcsStore.StoredObject first =
         store.putObject(BUCKET, "src/a.txt", "a".getBytes(UTF_8), null, null, null, 0L, null);

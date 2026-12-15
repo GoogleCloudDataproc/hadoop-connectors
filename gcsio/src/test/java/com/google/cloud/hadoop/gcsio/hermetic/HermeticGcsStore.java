@@ -226,6 +226,7 @@ public final class HermeticGcsStore {
               .setLocation(location)
               .setStorageClass(storageClass)
               .setTimeCreated(new DateTime(timeCreatedMs))
+              .setUpdated(new DateTime(timeCreatedMs))
               .setMetageneration(metageneration);
       if (hierarchicalNamespaceEnabled) {
         bucket.setHierarchicalNamespace(new Bucket.HierarchicalNamespace().setEnabled(true));
