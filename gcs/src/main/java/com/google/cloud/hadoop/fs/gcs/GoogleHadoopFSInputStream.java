@@ -40,6 +40,7 @@ import com.google.cloud.hadoop.util.GoogleCloudStorageEventBus;
 import com.google.cloud.hadoop.util.ITraceFactory;
 import com.google.cloud.hadoop.util.InvocationIdContext;
 import com.google.cloud.hadoop.util.IoExceptionHelper;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -175,6 +176,16 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
     return new GoogleHadoopFSInputStream(ghfs, fileInfo.getPath(), fileInfo, channel, statistics);
   }
 
+  static GoogleHadoopFSInputStream create(
+      GoogleHadoopFileSystem ghfs, URI gcsPath, long fileSize, FileSystem.Statistics statistics)
+      throws IOException {
+    logger.atFiner().log("create(gcsPath: %s, fileSize: %d)", gcsPath, fileSize);
+    checkArgument(ghfs.isAnalyticsCoreEnabled(), "Analytics Core must be enabled");
+    checkArgument(fileSize >= 0, "fileSize must be non-negative: %s", fileSize);
+    SeekableByteChannel channel = createAnalyticsCoreReadChannel(ghfs, gcsPath, fileSize);
+    return new GoogleHadoopFSInputStream(ghfs, gcsPath, /* fileInfo= */ null, channel, statistics);
+  }
+
   private static SeekableByteChannel createAnalyticsCoreReadChannel(
       GoogleHadoopFileSystem ghfs, FileInfo fileInfo, URI gcsPath) throws IOException {
     checkNotNull(fileInfo, "fileInfo must not be null");
@@ -195,6 +206,27 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
             .build();
     GoogleCloudStorageInputStream inputStream = ghfs.createAnalyticsCoreInputStream(gcsFileInfo);
     return new GcsAnalyticsCoreInputStreamWrapper(inputStream, fileInfo.getSize());
+  }
+
+  private static SeekableByteChannel createAnalyticsCoreReadChannel(
+      GoogleHadoopFileSystem ghfs, URI gcsPath, long fileSize) throws IOException {
+    StorageResourceId resourceId =
+        StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ false);
+    checkArgument(!resourceId.isDirectory(), "Cannot open a directory for reading: %s", gcsPath);
+    GcsItemId itemId =
+        GcsItemId.builder()
+            .setBucketName(resourceId.getBucketName())
+            .setObjectName(resourceId.getObjectName())
+            .build();
+    GcsItemInfo gcsItemInfo = GcsItemInfo.builder().setItemId(itemId).setSize(fileSize).build();
+    GcsFileInfo gcsFileInfo =
+        GcsFileInfo.builder()
+            .setItemInfo(gcsItemInfo)
+            .setUri(gcsPath)
+            .setAttributes(ImmutableMap.of())
+            .build();
+    GoogleCloudStorageInputStream inputStream = ghfs.createAnalyticsCoreInputStream(gcsFileInfo);
+    return new GcsAnalyticsCoreInputStreamWrapper(inputStream, fileSize);
   }
 
   private static SeekableByteChannel createAnalyticsCoreReadChannel(

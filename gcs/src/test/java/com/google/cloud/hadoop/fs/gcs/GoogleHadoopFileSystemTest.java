@@ -26,15 +26,30 @@ import static com.google.cloud.hadoop.util.interceptors.InvocationIdInterceptor.
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions.Protocol;
+import com.google.cloud.gcs.analyticscore.client.GcsFileInfo;
+import com.google.cloud.gcs.analyticscore.client.GcsFileSystem;
+import com.google.cloud.gcs.analyticscore.client.GcsFileSystemImpl;
+import com.google.cloud.gcs.analyticscore.client.GcsFileSystemOptions;
+import com.google.cloud.gcs.analyticscore.client.GcsItemId;
+import com.google.cloud.gcs.analyticscore.client.GcsObjectRange;
+import com.google.cloud.gcs.analyticscore.client.GcsReadOptions;
 import com.google.cloud.gcs.analyticscore.client.GcsRetryOptions;
+import com.google.cloud.gcs.analyticscore.client.VectoredSeekableByteChannel;
 import com.google.cloud.gcs.analyticscore.client.auth.AuthType;
 import com.google.cloud.hadoop.fs.gcs.auth.AbstractDelegationTokenBinding;
 import com.google.cloud.hadoop.fs.gcs.auth.TestDelegationTokenBindingImpl;
@@ -64,12 +79,16 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
+import java.nio.channels.NonWritableChannelException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.channels.WritableByteChannel;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.IntFunction;
 import java.util.logging.Formatter;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -82,6 +101,7 @@ import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.permission.FsPermission;
 import org.junit.After;
@@ -89,6 +109,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
+import org.mockito.ArgumentCaptor;
 
 /** Unit tests for {@link GoogleHadoopFileSystem} class. */
 @RunWith(Parameterized.class)
@@ -1317,6 +1338,348 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     @Override
     public Configuration getConf() {
       return config;
+    }
+  }
+
+  @Test
+  public void openFile_withPlainFileStatus_analyticsCoreEnabled_skipsMetadataLookup()
+      throws Exception {
+    byte[] content = "plain-status-analytics-core-content".getBytes(UTF_8);
+    Configuration config = new Configuration();
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+
+    GoogleCloudStorageFileSystem spyMemoryGcsFs = createSpyInMemoryGcsFs();
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem(spyMemoryGcsFs);
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    GcsFileSystem spyAcFs = createSpyAnalyticsCoreGcsFs(config);
+    fs.setAnalyticsCoreGcsFs(spyAcFs);
+    doAnswer(invocation -> new InMemoryVectoredReadChannel(content, /* missing= */ false))
+        .when(spyAcFs)
+        .open(any(GcsFileInfo.class), any(GcsReadOptions.class));
+
+    try {
+      Path filePath = new Path("gs://test-bucket/dir/data.parquet");
+      FileStatus plainStatus =
+          new FileStatus(content.length, false, 1, 64 * 1024 * 1024L, 0L, filePath);
+
+      try (FSDataInputStream in = fs.openFile(filePath).withFileStatus(plainStatus).build().get()) {
+        assertThat(in.readAllBytes()).isEqualTo(content);
+      }
+
+      ArgumentCaptor<GcsFileInfo> fileInfoCaptor = ArgumentCaptor.forClass(GcsFileInfo.class);
+      verify(spyAcFs).open(fileInfoCaptor.capture(), any(GcsReadOptions.class));
+      GcsFileInfo openedInfo = fileInfoCaptor.getValue();
+      assertThat(openedInfo.getUri()).isEqualTo(URI.create("gs://test-bucket/dir/data.parquet"));
+      assertThat(openedInfo.getAttributes()).isEmpty();
+      assertThat(openedInfo.getItemInfo().getSize()).isEqualTo(content.length);
+      assertThat(openedInfo.getItemInfo().getContentGeneration()).isEqualTo(Optional.empty());
+      assertThat(openedInfo.getItemInfo().getItemId().getBucketName()).isEqualTo("test-bucket");
+      assertThat(openedInfo.getItemInfo().getItemId().getObjectName())
+          .isEqualTo(Optional.of("dir/data.parquet"));
+      assertThat(openedInfo.getItemInfo().getItemId().getContentGeneration())
+          .isEqualTo(Optional.empty());
+      verify(spyAcFs, never()).getFileInfoObject(any(GcsItemId.class));
+      verify(spyAcFs, never()).getFileInfoObject(any(URI.class));
+      verify(spyMemoryGcsFs, never()).getFileInfoObject(any());
+      verify(spyMemoryGcsFs, never()).getFileInfo(any());
+
+      LocatedFileStatus locatedStatus = new LocatedFileStatus(plainStatus, null);
+      clearInvocations(spyAcFs, spyMemoryGcsFs);
+      try (FSDataInputStream in =
+          fs.openFile(filePath).withFileStatus(locatedStatus).build().get()) {
+        assertThat(in.readAllBytes()).isEqualTo(content);
+      }
+      verify(spyAcFs).open(any(GcsFileInfo.class), any(GcsReadOptions.class));
+      verify(spyMemoryGcsFs, never()).getFileInfoObject(any());
+    } finally {
+      fs.close();
+    }
+  }
+
+  @Test
+  public void openFile_withZeroBytePlainFileStatus_analyticsCoreEnabled_readsEofAndSeeksZero()
+      throws Exception {
+    Configuration config = new Configuration();
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+
+    GoogleCloudStorageFileSystem spyMemoryGcsFs = createSpyInMemoryGcsFs();
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem(spyMemoryGcsFs);
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    GcsFileSystem spyAcFs = createSpyAnalyticsCoreGcsFs(config);
+    fs.setAnalyticsCoreGcsFs(spyAcFs);
+    doAnswer(invocation -> new InMemoryVectoredReadChannel(new byte[0], /* missing= */ false))
+        .when(spyAcFs)
+        .open(any(GcsFileInfo.class), any(GcsReadOptions.class));
+
+    try {
+      Path filePath = new Path("gs://test-bucket/dir/empty.parquet");
+      FileStatus emptyStatus = new FileStatus(0L, false, 1, 64 * 1024 * 1024L, 0L, filePath);
+
+      try (FSDataInputStream in = fs.openFile(filePath).withFileStatus(emptyStatus).build().get()) {
+        in.seek(0L);
+        assertThat(in.read()).isEqualTo(-1);
+      }
+      verify(spyMemoryGcsFs, never()).getFileInfoObject(any());
+    } finally {
+      fs.close();
+    }
+  }
+
+  @Test
+  public void openFile_withStalePlainFileStatus_analyticsCoreEnabled_failsOnReadWithFNF()
+      throws Exception {
+    Configuration config = new Configuration();
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+
+    GoogleCloudStorageFileSystem spyMemoryGcsFs = createSpyInMemoryGcsFs();
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem(spyMemoryGcsFs);
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    GcsFileSystem spyAcFs = createSpyAnalyticsCoreGcsFs(config);
+    fs.setAnalyticsCoreGcsFs(spyAcFs);
+    doAnswer(invocation -> new InMemoryVectoredReadChannel(new byte[0], /* missing= */ true))
+        .when(spyAcFs)
+        .open(any(GcsFileInfo.class), any(GcsReadOptions.class));
+
+    try {
+      Path filePath = new Path("gs://test-bucket/dir/stale.parquet");
+      FileStatus staleStatus = new FileStatus(128L, false, 1, 64 * 1024 * 1024L, 0L, filePath);
+
+      try (FSDataInputStream in = fs.openFile(filePath).withFileStatus(staleStatus).build().get()) {
+        verify(spyMemoryGcsFs, never()).getFileInfoObject(any());
+        assertThrows(FileNotFoundException.class, in::read);
+      }
+    } finally {
+      fs.close();
+    }
+  }
+
+  @Test
+  public void openFile_withUnusablePlainFileStatus_analyticsCoreEnabled_fallsBackToMetadataLookup()
+      throws Exception {
+    byte[] content = "fallback-content".getBytes(UTF_8);
+    Configuration config = new Configuration();
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+
+    GoogleCloudStorageFileSystem spyMemoryGcsFs = createSpyInMemoryGcsFs();
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem(spyMemoryGcsFs);
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    Path filePath = new Path("gs://test-bucket/dir/file.parquet");
+    URI gcsUri = URI.create("gs://test-bucket/dir/file.parquet");
+    FileInfo fallbackFileInfo =
+        FileInfo.fromItemInfo(
+            GoogleCloudStorageItemInfo.createObject(
+                new StorageResourceId("test-bucket", "dir/file.parquet", /* generationId= */ 42L),
+                /* creationTime= */ 0L,
+                /* modificationTime= */ 0L,
+                /* size= */ content.length,
+                "application/octet-stream",
+                /* contentEncoding= */ null,
+                /* metadata= */ ImmutableMap.of(),
+                /* contentGeneration= */ 42L,
+                /* metaGeneration= */ 1L,
+                /* verificationAttributes= */ null));
+    doReturn(fallbackFileInfo).when(spyMemoryGcsFs).getFileInfoObject(gcsUri);
+
+    GcsFileSystem spyAcFs = createSpyAnalyticsCoreGcsFs(config);
+    fs.setAnalyticsCoreGcsFs(spyAcFs);
+    doAnswer(invocation -> new InMemoryVectoredReadChannel(content, /* missing= */ false))
+        .when(spyAcFs)
+        .open(any(GcsFileInfo.class), any(GcsReadOptions.class));
+
+    List<FileStatus> unusableStatuses =
+        Arrays.asList(
+            new FileStatus(0L, /* isdir= */ true, 1, 64 * 1024 * 1024L, 0L, filePath),
+            new FileStatus(-1L, false, 1, 64 * 1024 * 1024L, 0L, filePath),
+            new FileStatus(),
+            new FileStatus(
+                content.length,
+                false,
+                1,
+                64 * 1024 * 1024L,
+                0L,
+                new Path("gs://test-bucket/other/file.parquet")),
+            new FileStatus(
+                content.length,
+                false,
+                1,
+                64 * 1024 * 1024L,
+                0L,
+                new Path("gs://other-bucket/dir/file.parquet")),
+            new FileStatus(
+                content.length,
+                false,
+                1,
+                64 * 1024 * 1024L,
+                0L,
+                new Path("viewfs:///dir/file.parquet")));
+
+    try {
+      for (FileStatus unusableStatus : unusableStatuses) {
+        clearInvocations(spyMemoryGcsFs, spyAcFs);
+        try (FSDataInputStream in =
+            fs.openFile(filePath).withFileStatus(unusableStatus).build().get()) {
+          assertThat(in.readAllBytes()).isEqualTo(content);
+        }
+        ArgumentCaptor<GcsFileInfo> captor = ArgumentCaptor.forClass(GcsFileInfo.class);
+        verify(spyMemoryGcsFs).getFileInfoObject(gcsUri);
+        verify(spyAcFs).open(captor.capture(), any(GcsReadOptions.class));
+        assertThat(captor.getValue().getItemInfo().getContentGeneration())
+            .isEqualTo(Optional.of(42L));
+      }
+    } finally {
+      fs.close();
+    }
+  }
+
+  @Test
+  public void openFile_withPlainFileStatus_footerCacheEnabled_fallsBackToMetadataLookup()
+      throws Exception {
+    byte[] content = "footer-cache-fallback-content".getBytes(UTF_8);
+    Configuration config = new Configuration();
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.setBoolean("fs.gs.analytics-core.footer.cache.enabled", true);
+
+    GoogleCloudStorageFileSystem spyMemoryGcsFs = createSpyInMemoryGcsFs();
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem(spyMemoryGcsFs);
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    Path filePath = new Path("gs://test-bucket/dir/cached.parquet");
+    URI gcsUri = URI.create("gs://test-bucket/dir/cached.parquet");
+    FileInfo fallbackFileInfo =
+        FileInfo.fromItemInfo(
+            GoogleCloudStorageItemInfo.createObject(
+                new StorageResourceId("test-bucket", "dir/cached.parquet", /* generationId= */ 77L),
+                /* creationTime= */ 0L,
+                /* modificationTime= */ 0L,
+                /* size= */ content.length,
+                "application/octet-stream",
+                /* contentEncoding= */ null,
+                /* metadata= */ ImmutableMap.of(),
+                /* contentGeneration= */ 77L,
+                /* metaGeneration= */ 1L,
+                /* verificationAttributes= */ null));
+    doReturn(fallbackFileInfo).when(spyMemoryGcsFs).getFileInfoObject(gcsUri);
+
+    GcsFileSystem spyAcFs = createSpyAnalyticsCoreGcsFs(config);
+    fs.setAnalyticsCoreGcsFs(spyAcFs);
+    doAnswer(invocation -> new InMemoryVectoredReadChannel(content, /* missing= */ false))
+        .when(spyAcFs)
+        .open(any(GcsFileInfo.class), any(GcsReadOptions.class));
+
+    try {
+      clearInvocations(spyMemoryGcsFs, spyAcFs);
+      FileStatus plainStatus =
+          new FileStatus(content.length, false, 1, 64 * 1024 * 1024L, 0L, filePath);
+      try (FSDataInputStream in = fs.openFile(filePath).withFileStatus(plainStatus).build().get()) {
+        assertThat(in.readAllBytes()).isEqualTo(content);
+      }
+
+      ArgumentCaptor<GcsFileInfo> captor = ArgumentCaptor.forClass(GcsFileInfo.class);
+      verify(spyMemoryGcsFs).getFileInfoObject(gcsUri);
+      verify(spyAcFs).open(captor.capture(), any(GcsReadOptions.class));
+      assertThat(captor.getValue().getItemInfo().getContentGeneration())
+          .isEqualTo(Optional.of(77L));
+    } finally {
+      fs.close();
+    }
+  }
+
+  private static GoogleCloudStorageFileSystem createSpyInMemoryGcsFs() throws IOException {
+    return spy(
+        new GoogleCloudStorageFileSystemImpl(
+            InMemoryGoogleCloudStorage::new,
+            GoogleCloudStorageFileSystemOptions.builder()
+                .setCloudStorageOptions(getInMemoryGoogleCloudStorageOptions())
+                .build()));
+  }
+
+  private static GcsFileSystem createSpyAnalyticsCoreGcsFs(Configuration config) {
+    GcsFileSystemOptions options =
+        GcsFileSystemOptions.createFromOptions(
+            AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs."), "fs.gs.");
+    return spy(
+        new GcsFileSystemImpl(
+            GoogleCredentials.create(new AccessToken("test-token", null)), options));
+  }
+
+  private static final class InMemoryVectoredReadChannel implements VectoredSeekableByteChannel {
+    private final byte[] content;
+    private final boolean missing;
+    private long position = 0L;
+    private boolean open = true;
+
+    InMemoryVectoredReadChannel(byte[] content, boolean missing) {
+      this.content = content;
+      this.missing = missing;
+    }
+
+    @Override
+    public int read(ByteBuffer dst) throws IOException {
+      if (!open) {
+        throw new ClosedChannelException();
+      }
+      if (missing) {
+        throw new FileNotFoundException("Object does not exist");
+      }
+      if (position >= content.length) {
+        return -1;
+      }
+      int toRead = (int) Math.min(dst.remaining(), content.length - position);
+      dst.put(content, (int) position, toRead);
+      position += toRead;
+      return toRead;
+    }
+
+    @Override
+    public int write(ByteBuffer src) {
+      throw new NonWritableChannelException();
+    }
+
+    @Override
+    public long position() throws IOException {
+      if (!open) {
+        throw new ClosedChannelException();
+      }
+      return position;
+    }
+
+    @Override
+    public SeekableByteChannel position(long newPosition) throws IOException {
+      if (!open) {
+        throw new ClosedChannelException();
+      }
+      this.position = newPosition;
+      return this;
+    }
+
+    @Override
+    public long size() throws IOException {
+      if (!open) {
+        throw new ClosedChannelException();
+      }
+      if (missing) {
+        throw new FileNotFoundException("Object does not exist");
+      }
+      return content.length;
+    }
+
+    @Override
+    public SeekableByteChannel truncate(long size) {
+      throw new NonWritableChannelException();
+    }
+
+    @Override
+    public boolean isOpen() {
+      return open;
+    }
+
+    @Override
+    public void close() {
+      open = false;
+    }
+
+    @Override
+    public void readVectored(List<GcsObjectRange> ranges, IntFunction<ByteBuffer> allocate) {
+      throw new UnsupportedOperationException();
     }
   }
 }

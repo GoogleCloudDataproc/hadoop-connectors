@@ -117,6 +117,7 @@ import java.util.function.Supplier;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.CommonPathCapabilities;
 import org.apache.hadoop.fs.ContentSummary;
@@ -1582,18 +1583,67 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
               ? ((GoogleHadoopFileStatus) fileStatus).getFileInfo()
               : null;
       if (fileInfo == null) {
+        if (isAnalyticsCoreEnabled()
+            && analyticsCoreGcsFs != null
+            && !isAnalyticsCoreFooterCacheEnabled()
+            && isPlainFileStatusUsableForAnalyticsCore(gcsPath, fileStatus)) {
+          long fileSize = fileStatus.getLen();
+          return openStreamAsync(
+              () -> GoogleHadoopFSInputStream.create(this, gcsPath, fileSize, statistics));
+        }
         return super.openFileWithOptions(hadoopPath, parameters);
       }
 
-      CompletableFuture<FSDataInputStream> result = new CompletableFuture<>();
-      backgroundTasksThreadPool.submit(
-          () ->
-              LambdaUtils.eval(
-                  result,
-                  () ->
-                      new FSDataInputStream(
-                          GoogleHadoopFSInputStream.create(this, fileInfo, statistics))));
-      return result;
+      return openStreamAsync(() -> GoogleHadoopFSInputStream.create(this, fileInfo, statistics));
+    }
+  }
+
+  @FunctionalInterface
+  private interface StreamOpener {
+    GoogleHadoopFSInputStream open() throws IOException;
+  }
+
+  @SuppressWarnings("FutureReturnValueIgnored")
+  private CompletableFuture<FSDataInputStream> openStreamAsync(StreamOpener opener) {
+    CompletableFuture<FSDataInputStream> result = new CompletableFuture<>();
+    backgroundTasksThreadPool.submit(
+        () -> LambdaUtils.eval(result, () -> new FSDataInputStream(opener.open())));
+    return result;
+  }
+
+  private boolean isAnalyticsCoreFooterCacheEnabled() {
+    GcsFileSystemOptions fileSystemOptions = analyticsCoreGcsFs.getFileSystemOptions();
+    return fileSystemOptions != null
+        && fileSystemOptions.getGcsCacheOptions() != null
+        && fileSystemOptions.getGcsCacheOptions().isFooterCacheEnabled();
+  }
+
+  private boolean isPlainFileStatusUsableForAnalyticsCore(
+      URI gcsPath, @Nullable FileStatus fileStatus) {
+    if (fileStatus == null || !fileStatus.isFile() || fileStatus.getLen() < 0) {
+      return false;
+    }
+    Path statusPath = fileStatus.getPath();
+    if (statusPath == null) {
+      return false;
+    }
+    URI statusUri = statusPath.toUri();
+    String scheme = statusUri.getScheme();
+    if (scheme != null && !scheme.equalsIgnoreCase(getScheme())) {
+      return false;
+    }
+    String bucket = statusUri.getAuthority();
+    String rootBucket = fsRoot.toUri().getAuthority();
+    if (bucket != null && !bucket.equals(rootBucket)) {
+      return false;
+    }
+    try {
+      checkPath(statusPath);
+      return gcsPath.equals(getGcsPath(statusPath));
+    } catch (IllegalArgumentException e) {
+      logger.atFine().withCause(e).log(
+          "Ignoring unusable plain FileStatus path %s for %s", statusPath, gcsPath);
+      return false;
     }
   }
 
@@ -1972,6 +2022,11 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   /** Gets GCS FS instance for Analytics Core. */
   GcsFileSystem getAnalyticsCoreGcsFs() {
     return analyticsCoreGcsFs;
+  }
+
+  @VisibleForTesting
+  void setAnalyticsCoreGcsFs(GcsFileSystem analyticsCoreGcsFs) {
+    this.analyticsCoreGcsFs = analyticsCoreGcsFs;
   }
 
   GoogleCloudStorageInputStream createAnalyticsCoreInputStream(GcsFileInfo gcsFileInfo)

@@ -41,6 +41,7 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorageReadOptions;
 import com.google.cloud.hadoop.gcsio.StorageResourceId;
 import com.google.cloud.hadoop.util.ITraceFactory;
 import com.google.cloud.hadoop.util.ITraceOperation;
+import java.io.EOFException;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
@@ -390,5 +391,88 @@ public class GoogleHadoopFSInputStreamTest {
     verify(mockAnalyticsInputStream).readVectored(anyList(), eq(allocate));
     assertThat(range.getData().isCompletedExceptionally()).isFalse();
     verify(mockGcsFs, never()).getFileInfoObject(any());
+  }
+
+  @Test
+  public void create_withExplicitSize_analyticsCoreEnabled_skipsMetadataLookup()
+      throws IOException {
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+    ArgumentCaptor<GcsFileInfo> fileInfoCaptor = ArgumentCaptor.forClass(GcsFileInfo.class);
+    when(mockGhfs.createAnalyticsCoreInputStream(fileInfoCaptor.capture()))
+        .thenReturn(mockAnalyticsInputStream);
+    URI encodedUri = URI.create("gs://test-bucket/dir/a%25c.parquet");
+
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, encodedUri, 2048L, statistics);
+
+    GcsFileInfo captured = fileInfoCaptor.getValue();
+    assertThat(captured.getUri()).isEqualTo(encodedUri);
+    assertThat(captured.getAttributes()).isEmpty();
+    assertThat(captured.getItemInfo().getSize()).isEqualTo(2048L);
+    assertThat(captured.getItemInfo().getContentGeneration()).isEqualTo(Optional.empty());
+    assertThat(captured.getItemInfo().getItemId().getBucketName()).isEqualTo("test-bucket");
+    assertThat(captured.getItemInfo().getItemId().getObjectName())
+        .isEqualTo(Optional.of("dir/a%c.parquet"));
+    assertThat(captured.getItemInfo().getItemId().getContentGeneration())
+        .isEqualTo(Optional.empty());
+    verify(mockGcsFs, never()).getFileInfoObject(any());
+
+    inputStream.seek(2047L);
+    verify(mockAnalyticsInputStream).seek(2047L);
+    verify(mockGcsFs, never()).getFileInfoObject(any());
+  }
+
+  @Test
+  public void create_withZeroSize_analyticsCoreEnabled_allowsSeekZeroAndReadsEof()
+      throws IOException {
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+    when(mockGhfs.createAnalyticsCoreInputStream(any(GcsFileInfo.class)))
+        .thenReturn(mockAnalyticsInputStream);
+    when(mockAnalyticsInputStream.getPos()).thenReturn(0L);
+    when(mockAnalyticsInputStream.read(any(ByteBuffer.class))).thenReturn(-1);
+
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, 0L, statistics);
+
+    inputStream.seek(0L);
+    assertThat(inputStream.read()).isEqualTo(-1);
+    assertThrows(EOFException.class, () -> inputStream.seek(1L));
+    verify(mockAnalyticsInputStream, never()).seek(anyLong());
+  }
+
+  @Test
+  public void create_withExplicitSize_analyticsCoreDisabled_throwsIAE() {
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(false);
+
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, 100L, statistics));
+    assertThat(thrown).hasMessageThat().contains("Analytics Core must be enabled");
+  }
+
+  @Test
+  public void create_withNegativeSize_throwsIAE() {
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, -1L, statistics));
+    assertThat(thrown).hasMessageThat().contains("non-negative");
+  }
+
+  @Test
+  public void create_withExplicitSizeAndDirectoryPath_throwsIAE() throws IOException {
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                GoogleHadoopFSInputStream.create(
+                    mockGhfs, URI.create("gs://test-bucket/dir/"), 0L, statistics));
+    assertThat(thrown).hasMessageThat().contains("Cannot open a directory for reading");
+    verify(mockGhfs, never()).createAnalyticsCoreInputStream(any(GcsFileInfo.class));
   }
 }
