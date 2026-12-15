@@ -1908,6 +1908,28 @@ public abstract class GoogleCloudStorageFileSystemNewIntegrationTestBase {
     return fileInfos.stream().map(FileInfo::getPath).collect(toList());
   }
 
-  protected abstract GoogleCloudStorageFileSystem newGcsFs(
+  /**
+   * Creates a new {@link GoogleCloudStorageFileSystem}, warms its per-instance HNS bucket-layout
+   * cache for the shared test bucket, and resets {@link #gcsRequestsTracker} so test assertions
+   * only observe requests issued by the test itself.
+   */
+  protected final GoogleCloudStorageFileSystem newGcsFs(
+      GoogleCloudStorageFileSystemOptions gcsfsOptions) throws IOException {
+    GoogleCloudStorageFileSystem fs = createGcsFs(gcsfsOptions);
+    warmHnBucketCacheAndResetTracker(fs);
+    return fs;
+  }
+
+  private void warmHnBucketCacheAndResetTracker(GoogleCloudStorageFileSystem fs)
+      throws IOException {
+    if (gcsfsIHelper != null && gcsfsIHelper.sharedBucketName1 != null) {
+      fs.getGcs().isHnBucket(URI.create("gs://" + gcsfsIHelper.sharedBucketName1 + "/"));
+    }
+    if (gcsRequestsTracker != null) {
+      gcsRequestsTracker.reset();
+    }
+  }
+
+  protected abstract GoogleCloudStorageFileSystem createGcsFs(
       GoogleCloudStorageFileSystemOptions gcsfsOptions) throws IOException;
 }
