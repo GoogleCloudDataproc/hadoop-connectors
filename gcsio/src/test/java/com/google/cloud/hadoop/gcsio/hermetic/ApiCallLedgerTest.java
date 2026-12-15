@@ -20,16 +20,26 @@ import static com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.dataR
 import static com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.emptyResponse;
 import static com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.jsonDataResponse;
 import static com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.jsonErrorResponse;
+import static com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.mockBatchTransport;
 import static com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.mockTransport;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
+import com.google.api.client.googleapis.batch.BatchRequest;
+import com.google.api.client.googleapis.batch.json.JsonBatchCallback;
+import com.google.api.client.googleapis.json.GoogleJsonError;
 import com.google.api.client.http.ByteArrayContent;
 import com.google.api.client.http.GenericUrl;
+import com.google.api.client.http.HttpHeaders;
 import com.google.api.client.http.HttpRequest;
+import com.google.api.client.http.InputStreamContent;
+import com.google.api.client.http.LowLevelHttpRequest;
+import com.google.api.client.http.LowLevelHttpResponse;
+import com.google.api.client.http.MultipartContent;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.client.testing.http.MockHttpTransport;
+import com.google.api.client.testing.http.MockLowLevelHttpRequest;
 import com.google.api.services.storage.Storage;
 import com.google.api.services.storage.model.Bucket;
 import com.google.api.services.storage.model.BucketStorageLayout;
@@ -40,6 +50,7 @@ import com.google.api.services.storage.model.StorageObject;
 import com.google.cloud.hadoop.gcsio.hermetic.ApiCallLedger.RpcType;
 import com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.ErrorResponses;
 import com.google.common.collect.ImmutableMap;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import org.junit.Test;
@@ -127,6 +138,92 @@ public final class ApiCallLedgerTest {
     fp.assertMatches(ImmutableMap.of(RpcType.OBJECTS_GET_METADATA, 2, RpcType.OBJECTS_DELETE, 1));
     assertThat(fp.getPhysicalHttpCalls()).isEqualTo(2);
     assertThat(fp.getRetryCount()).isEqualTo(1);
+    assertThat(ledger.getRecords().get(0).getStatusCode()).isEqualTo(500);
+    assertThat(ledger.getRecords().get(0).isRetry()).isFalse();
+    assertThat(ledger.getRecords().get(1).getStatusCode()).isEqualTo(200);
+    assertThat(ledger.getRecords().get(1).isRetry()).isTrue();
+  }
+
+  @Test
+  public void realBatchRequest_doesNotCountSubRequestsAsPhysicalHttpCalls() throws IOException {
+    MockHttpTransport transport =
+        mockBatchTransport(
+            2,
+            jsonDataResponse(new StorageObject().setBucket(BUCKET).setName("a")),
+            jsonDataResponse(new StorageObject().setBucket(BUCKET).setName("b")));
+
+    ApiCallLedger ledger = new ApiCallLedger();
+    Storage storage =
+        new Storage.Builder(transport, GsonFactory.getDefaultInstance(), ledger)
+            .setApplicationName("api-call-ledger-test")
+            .build();
+
+    BatchRequest batch = storage.batch(ledger);
+    JsonBatchCallback<StorageObject> noop =
+        new JsonBatchCallback<>() {
+          @Override
+          public void onFailure(GoogleJsonError e, HttpHeaders responseHeaders) {}
+
+          @Override
+          public void onSuccess(StorageObject obj, HttpHeaders responseHeaders) {}
+        };
+    storage.objects().get(BUCKET, "a").queue(batch, noop);
+    storage.objects().get(BUCKET, "b").queue(batch, noop);
+    batch.execute();
+    ledger.recordBatchSubOp("GET", "https://storage.googleapis.com/storage/v1/b/b/o/a", 200);
+    ledger.recordBatchSubOp("GET", "https://storage.googleapis.com/storage/v1/b/b/o/b", 200);
+
+    ApiCallFingerprint fp = ledger.snapshot();
+    fp.assertMatches(ImmutableMap.of(RpcType.BATCH_HTTP, 1, RpcType.OBJECTS_GET_METADATA, 2));
+    assertThat(fp.getPhysicalHttpCalls()).isEqualTo(1);
+    assertThat(ledger.getRecords().get(0).isBatchSubOp()).isFalse();
+    assertThat(ledger.getRecords().get(1).isBatchSubOp()).isTrue();
+    assertThat(ledger.getRecords().get(2).isBatchSubOp()).isTrue();
+  }
+
+  @Test
+  public void streamingMultipartUpload_tracksStreamedBytesWritten() throws IOException {
+    byte[] payload = "streaming-multipart-body-bytes".getBytes(UTF_8);
+    MockHttpTransport transport =
+        new MockHttpTransport() {
+          @Override
+          public LowLevelHttpRequest buildRequest(String method, String url) {
+            return new MockLowLevelHttpRequest() {
+              @Override
+              public LowLevelHttpResponse execute() throws IOException {
+                if (getStreamingContent() != null) {
+                  getStreamingContent().writeTo(new ByteArrayOutputStream());
+                }
+                return jsonDataResponse(new StorageObject().setBucket(BUCKET).setName(OBJECT));
+              }
+            };
+          }
+        };
+
+    MultipartContent multipart = new MultipartContent();
+    multipart.addPart(
+        new MultipartContent.Part(
+            new ByteArrayContent(
+                "application/json", "{\"name\":\"dir/file.bin\"}".getBytes(UTF_8))));
+    multipart.addPart(
+        new MultipartContent.Part(
+            new InputStreamContent("application/octet-stream", new ByteArrayInputStream(payload))));
+
+    ApiCallLedger ledger = new ApiCallLedger();
+    HttpRequest req =
+        transport
+            .createRequestFactory(ledger)
+            .buildPostRequest(
+                new GenericUrl(
+                    "https://storage.googleapis.com/upload/storage/v1/b/"
+                        + BUCKET
+                        + "/o?uploadType=multipart"),
+                multipart);
+    req.execute();
+
+    ApiCallFingerprint fp = ledger.snapshot();
+    fp.assertMatches(ImmutableMap.of(RpcType.OBJECTS_INSERT_MULTIPART, 1));
+    assertThat(fp.getBytesWritten()).isGreaterThan(payload.length);
   }
 
   @Test

@@ -24,8 +24,11 @@ import com.google.api.client.http.HttpRequest;
 import com.google.api.client.http.HttpRequestInitializer;
 import com.google.api.client.http.HttpResponse;
 import com.google.api.client.http.HttpResponseInterceptor;
+import com.google.api.client.http.HttpUnsuccessfulResponseHandler;
 import com.google.common.collect.ImmutableList;
+import com.google.common.io.CountingOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -91,6 +94,9 @@ public final class ApiCallLedger implements HttpRequestInitializer {
   private static final Pattern OBJECT_COMPOSE_PATH =
       Pattern.compile("^/storage/v1/b/[^/]+/o/[^/]+/compose$");
   private static final Pattern UPLOAD_PATH = Pattern.compile("^/upload/storage/v1/b/[^/]+/o$");
+  private static final String BATCH_INTERCEPTOR_CLASS =
+      "com.google.api.client.googleapis.batch.BatchRequest$BatchInterceptor";
+  private static final StackWalker STACK_WALKER = StackWalker.getInstance();
 
   @Nullable private final HttpRequestInitializer delegate;
   private final List<CallRecord> records = Collections.synchronizedList(new ArrayList<>());
@@ -110,6 +116,7 @@ public final class ApiCallLedger implements HttpRequestInitializer {
     }
     HttpExecuteInterceptor existingExec = request.getInterceptor();
     HttpResponseInterceptor existingResp = request.getResponseInterceptor();
+    HttpUnsuccessfulResponseHandler existingUnsuccessful = request.getUnsuccessfulResponseHandler();
     AtomicInteger attemptCounter = new AtomicInteger(0);
     AtomicReference<CallRecord> activeRecord = new AtomicReference<>();
 
@@ -118,11 +125,18 @@ public final class ApiCallLedger implements HttpRequestInitializer {
           if (existingExec != null) {
             existingExec.intercept(req);
           }
-          boolean isRetry = attemptCounter.getAndIncrement() > 0;
           String method = effectiveMethod(req);
           String url = req.getUrl().build();
           RpcType rpcType = classifyHttpRequest(method, url);
-          long bytesWritten = safeContentLength(req.getContent());
+          // BatchRequest.BatchInterceptor invokes every queued sub-request's interceptor on the
+          // same thread right after the outer POST /batch/storage/v1 call; skip those here so
+          // physicalHttpCalls isn't inflated and recordBatchSubOp(...) doesn't double-count them.
+          if (rpcType != RpcType.BATCH_HTTP && isBatchSubRequestInvocation()) {
+            return;
+          }
+          boolean isRetry = attemptCounter.getAndIncrement() > 0;
+          HttpContent content = req.getContent();
+          long knownLength = safeContentLength(content);
           CallRecord record =
               new CallRecord(
                   rpcType,
@@ -130,9 +144,24 @@ public final class ApiCallLedger implements HttpRequestInitializer {
                   URI.create(url).getRawPath(),
                   /* isBatchSubOp= */ false,
                   isRetry,
-                  bytesWritten);
+                  knownLength);
           activeRecord.set(record);
           records.add(record);
+          if (content != null
+              && hasUnknownLength(content)
+              && !(content instanceof CountingHttpContent)) {
+            req.setContent(new CountingHttpContent(content, activeRecord));
+          }
+        });
+
+    request.setUnsuccessfulResponseHandler(
+        (req, resp, supportsRetry) -> {
+          CallRecord current = activeRecord.get();
+          if (current != null) {
+            current.complete(resp.getStatusCode(), safeResponseLength(resp));
+          }
+          return existingUnsuccessful != null
+              && existingUnsuccessful.handleResponse(req, resp, supportsRetry);
         });
 
     request.setResponseInterceptor(
@@ -313,6 +342,19 @@ public final class ApiCallLedger implements HttpRequestInitializer {
     return false;
   }
 
+  private static boolean isBatchSubRequestInvocation() {
+    return STACK_WALKER.walk(
+        frames -> frames.anyMatch(f -> BATCH_INTERCEPTOR_CLASS.equals(f.getClassName())));
+  }
+
+  private static boolean hasUnknownLength(HttpContent content) {
+    try {
+      return content.getLength() < 0;
+    } catch (IOException e) {
+      return true;
+    }
+  }
+
   private static long safeContentLength(@Nullable HttpContent content) {
     if (content == null) {
       return 0L;
@@ -329,6 +371,44 @@ public final class ApiCallLedger implements HttpRequestInitializer {
     return headerLen == null ? 0L : Math.max(0L, headerLen);
   }
 
+  private static final class CountingHttpContent implements HttpContent {
+    private final HttpContent delegate;
+    private final AtomicReference<CallRecord> activeRecord;
+
+    CountingHttpContent(HttpContent delegate, AtomicReference<CallRecord> activeRecord) {
+      this.delegate = delegate;
+      this.activeRecord = activeRecord;
+    }
+
+    @Override
+    public long getLength() throws IOException {
+      return delegate.getLength();
+    }
+
+    @Override
+    public String getType() {
+      return delegate.getType();
+    }
+
+    @Override
+    public boolean retrySupported() {
+      return delegate.retrySupported();
+    }
+
+    @Override
+    public void writeTo(OutputStream out) throws IOException {
+      CountingOutputStream countingOut = new CountingOutputStream(out);
+      try {
+        delegate.writeTo(countingOut);
+      } finally {
+        CallRecord current = activeRecord.get();
+        if (current != null) {
+          current.setBytesWritten(countingOut.getCount());
+        }
+      }
+    }
+  }
+
   /** Record of a single observed HTTP attempt, batch sub-op, or gRPC call. */
   public static final class CallRecord {
     private final RpcType rpcType;
@@ -336,7 +416,7 @@ public final class ApiCallLedger implements HttpRequestInitializer {
     private final String path;
     private final boolean isBatchSubOp;
     private final boolean isRetry;
-    private final long bytesWritten;
+    private volatile long bytesWritten;
     private volatile int statusCode;
     private volatile long bytesRead;
 
@@ -352,6 +432,10 @@ public final class ApiCallLedger implements HttpRequestInitializer {
       this.path = path;
       this.isBatchSubOp = isBatchSubOp;
       this.isRetry = isRetry;
+      this.bytesWritten = bytesWritten;
+    }
+
+    void setBytesWritten(long bytesWritten) {
       this.bytesWritten = bytesWritten;
     }
 
