@@ -62,7 +62,6 @@ public class GoogleCloudStorageFileSystemJavaStorageNewIntegrationTest
 
     gcsfsIHelper = new GoogleCloudStorageFileSystemIntegrationHelper(gcsfs);
     gcsfsIHelper.beforeAllTests();
-    warmHnBucketCache();
   }
 
   @Override

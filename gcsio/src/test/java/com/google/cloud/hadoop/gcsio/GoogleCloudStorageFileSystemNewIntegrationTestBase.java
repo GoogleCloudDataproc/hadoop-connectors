@@ -62,20 +62,6 @@ public abstract class GoogleCloudStorageFileSystemNewIntegrationTestBase {
   protected static RetryHttpInitializer httpRequestsInitializer;
   protected static GoogleCloudStorageFileSystemIntegrationHelper gcsfsIHelper;
 
-  /**
-   * Warms the static HNS cache for the shared test buckets, so that the request strings tracked by
-   * each test do not depend on which test happens to trigger the lookup first.
-   */
-  protected static void warmHnBucketCache() throws IOException {
-    GoogleCloudStorage gcs = gcsfsIHelper.gcsfs.getGcs();
-    for (String bucketName :
-        List.of(gcsfsIHelper.sharedBucketName1, gcsfsIHelper.sharedBucketName2)) {
-      gcs.isHnBucket(
-          UriPaths.fromStringPathComponents(
-              bucketName, /* objectName= */ null, /* allowEmptyObjectName= */ true));
-    }
-  }
-
   @Rule public TestName name = new TestName();
 
   protected TrackingHttpRequestInitializer gcsRequestsTracker;
