@@ -49,6 +49,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.IntFunction;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileRange;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.statistics.DurationTracker;
@@ -390,5 +391,77 @@ public class GoogleHadoopFSInputStreamTest {
     verify(mockAnalyticsInputStream).readVectored(anyList(), eq(allocate));
     assertThat(range.getData().isCompletedExceptionally()).isFalse();
     verify(mockGcsFs, never()).getFileInfoObject(any());
+  }
+
+  @Test
+  public void create_analyticsCoreEnabledAndConfFastFailDisabled_doesNotCallGetGcsFs()
+      throws IOException {
+    Configuration conf = new Configuration(false);
+    conf.setBoolean(
+        GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_FAST_FAIL_ON_NOT_FOUND_ENABLE.getKey(),
+        false);
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+    when(mockGhfs.getConf()).thenReturn(conf);
+    when(mockGhfs.createAnalyticsCoreInputStream(any(GcsItemId.class)))
+        .thenReturn(mockAnalyticsInputStream);
+
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+
+    assertThat(inputStream).isNotNull();
+    verify(mockGhfs, never()).getGcsFs();
+    verify(mockGcsFs, never()).getFileInfoObject(any());
+  }
+
+  @Test
+  public void create_analyticsCoreEnabledAndNullConf_fallsBackToGcsFsOptions() throws IOException {
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+    when(mockGhfs.getConf()).thenReturn(null);
+    when(mockReadChannelOptions.isFastFailOnNotFoundEnabled()).thenReturn(false);
+    when(mockGhfs.createAnalyticsCoreInputStream(any(GcsItemId.class)))
+        .thenReturn(mockAnalyticsInputStream);
+
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+
+    assertThat(inputStream).isNotNull();
+    verify(mockGhfs).getGcsFs();
+    verify(mockGcsFs, never()).getFileInfoObject(any());
+  }
+
+  @Test
+  public void create_withFileInfoAndAnalyticsCoreEnabled_doesNotCallGetGcsFs() throws IOException {
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
+    when(mockGhfs.createAnalyticsCoreInputStream(any(GcsFileInfo.class)))
+        .thenReturn(mockAnalyticsInputStream);
+
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, fileInfo, statistics);
+
+    assertThat(inputStream).isNotNull();
+    verify(mockGhfs, never()).getGcsFs();
+    verify(mockGcsFs, never()).open(any(FileInfo.class), any());
+  }
+
+  @Test
+  public void readVectored_withAnalyticsCoreDisabled_resolvesGcsFsLazilyViaGhfs()
+      throws IOException {
+    VectoredIOImpl mockVectoredIO = mock(VectoredIOImpl.class);
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(false);
+    when(mockGhfs.getVectoredIOSupplier()).thenReturn(() -> mockVectoredIO);
+    when(mockGcsFs.open(eq(fileInfo), any()))
+        .thenReturn(mock(java.nio.channels.SeekableByteChannel.class));
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, fileInfo, statistics);
+    FileRange range = FileRange.createFileRange(0L, 100);
+    range.setData(new java.util.concurrent.CompletableFuture<>());
+    List<FileRange> ranges = Arrays.asList(range);
+    IntFunction<ByteBuffer> allocate = ByteBuffer::allocate;
+
+    inputStream.readVectored(ranges, allocate);
+
+    verify(mockVectoredIO)
+        .readVectored(
+            eq(ranges), eq(allocate), eq(mockGcsFs), eq(fileInfo), eq(gcsPath), any(), any());
   }
 }
