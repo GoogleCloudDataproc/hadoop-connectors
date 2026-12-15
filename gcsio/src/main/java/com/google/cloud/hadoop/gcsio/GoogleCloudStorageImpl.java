@@ -96,6 +96,8 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.FileAlreadyExistsException;
@@ -490,6 +492,14 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
     // To counter this we need to perform mutations with a condition attached, always. This prevents
     // the race condition as described in:
     // https://cloud.google.com/storage/docs/generations-preconditions#preventing_the_race_condition
+    //
+    // Unconditional _SUCCESS marker overwrites can opt into skipping the pre-create generation
+    // lookup and using createEmptyObject() on 0-byte close() (1 retryable multipart POST, no
+    // pipe/thread) when directUploadSuccessMarkerEnabled is true.
+    if (storageOptions.isDirectUploadSuccessMarkerEnabled()
+        && isFastSuccessMarkerOverwrite(resourceId, options)) {
+      return new LazySuccessMarkerWriteChannel(resourceId, options);
+    }
 
     Optional<Long> writeGeneration =
         resourceId.hasGenerationId()
@@ -501,6 +511,14 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
             .setContentGenerationMatch(writeGeneration.orElse(null))
             .build();
 
+    return createAsyncWriteChannel(resourceId, options, writeConditions);
+  }
+
+  private AbstractGoogleAsyncWriteChannel<?> createAsyncWriteChannel(
+      StorageResourceId resourceId,
+      CreateObjectOptions options,
+      ObjectWriteConditions writeConditions)
+      throws IOException {
     AbstractGoogleAsyncWriteChannel<?> channel =
         new GoogleCloudStorageWriteChannel(
             storage,
@@ -518,6 +536,76 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
         };
     channel.initialize();
     return channel;
+  }
+
+  /**
+   * Returns {@code true} when overwriting a {@code _SUCCESS} marker without an explicit generation
+   * precondition or per-object KMS key.
+   */
+  @VisibleForTesting
+  static boolean isFastSuccessMarkerOverwrite(
+      StorageResourceId resourceId, CreateObjectOptions options) {
+    if (!options.isOverwriteExisting()
+        || resourceId.hasGenerationId()
+        || options.getKmsKeyName() != null) {
+      return false;
+    }
+    String objectName = resourceId.getObjectName();
+    return objectName != null
+        && (objectName.equals("_SUCCESS") || objectName.endsWith("/_SUCCESS"));
+  }
+
+  /**
+   * Defers opening an async upload channel for unconditional {@code _SUCCESS} overwrites. If closed
+   * without writing bytes, creates the empty marker via {@link #createEmptyObject} (single
+   * retryable multipart POST); on first non-empty write, opens the normal resumable channel without
+   * a generation precondition.
+   */
+  private final class LazySuccessMarkerWriteChannel implements WritableByteChannel {
+    private final StorageResourceId resourceId;
+    private final CreateObjectOptions options;
+    private WritableByteChannel delegate;
+    private boolean writeAttempted;
+    private boolean open = true;
+
+    LazySuccessMarkerWriteChannel(StorageResourceId resourceId, CreateObjectOptions options) {
+      this.resourceId = resourceId;
+      this.options = options;
+    }
+
+    @Override
+    public synchronized int write(ByteBuffer src) throws IOException {
+      checkNotNull(src, "src must not be null");
+      if (!open) {
+        throw new ClosedChannelException();
+      }
+      if (!src.hasRemaining()) {
+        return 0;
+      }
+      if (delegate == null) {
+        writeAttempted = true;
+        delegate = createAsyncWriteChannel(resourceId, options, ObjectWriteConditions.NONE);
+      }
+      return delegate.write(src);
+    }
+
+    @Override
+    public synchronized boolean isOpen() {
+      return open && (delegate == null || delegate.isOpen());
+    }
+
+    @Override
+    public synchronized void close() throws IOException {
+      if (!open) {
+        return;
+      }
+      open = false;
+      if (delegate != null) {
+        delegate.close();
+      } else if (!writeAttempted) {
+        createEmptyObject(resourceId, options);
+      }
+    }
   }
 
   /**
