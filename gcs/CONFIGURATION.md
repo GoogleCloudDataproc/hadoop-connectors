@@ -638,3 +638,21 @@ better latency and increased bandwidth. Currently supported only for read/write 
     Comma-separated list of Google Cloud Storage Buckets for which Google Cloud
     Storage Requester Pays feature should be activated if
     `fs.gs.requester.pays.mode` property value is set to `CUSTOM`.
+
+### Analytics Core read configuration defaults
+
+When `fs.gs.analytics.core.enable` is `true`, `AnalyticsCoreConfigMapper` forwards
+explicit connector settings (`fs.gs.*`) and pass-through Analytics Core settings
+(`fs.gs.analytics-core.*` and `fs.gs.channel.read.chunk-size-bytes`), and populates
+tuned read defaults for any unset or blank property. Explicit user settings in either
+the mapped `fs.gs.*` key or the direct Analytics Core spelling always take precedence
+over connector-applied defaults.
+
+| Analytics Core property | Connector-applied default | Effective scope & notes |
+| --- | --- | --- |
+| `fs.gs.analytics-core.read.thread.count` | `clamp(2 * availableProcessors, 16, 128)` | All protocols; matches `fs.gs.vectored.read.threads` default sizing. |
+| `fs.gs.analytics-core.small-file.footer.prefetch.size-bytes` | `262144` (256 KiB) | All protocols; reduces small-file over-reads compared to 1 MiB while covering Parquet footers. |
+| `fs.gs.channel.read.chunk-size-bytes` | `0` | All protocols; bypasses `java-storage`'s 2 MiB internal channel buffer for streaming reads. |
+| `fs.gs.analytics-core.random-read.min-request-size` | `4096` (4 KiB) on `GRPC` / `BIDI` | Applied only for `STORAGE_CLIENT` (`GRPC` and `BIDI`). `HTTP` keeps Analytics Core's 128 KiB default. Overridden by `fs.gs.inputstream.min.range.request.size`. |
+| `fs.gs.analytics-core.read.inplace-seek-limit-bytes` | Unset (AC default `131072` / 128 KiB) | Intentionally not defaulted to Hadoop's 8 MiB (`fs.gs.inputstream.inplace.seek.limit`) to avoid keeping adaptive reads in sequential mode on Parquet seeks. |
+| `fs.gs.analytics-core.footer.cache.enabled` | Unset (AC default `false`) | Left disabled by default until Analytics Core generation-less footer caching is hardened. |

@@ -20,6 +20,7 @@ import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY
 import static org.junit.Assert.assertThrows;
 
 import com.google.api.gax.retrying.RetrySettings;
+import com.google.cloud.gcs.analyticscore.client.GcsCacheOptions;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions.Protocol;
 import com.google.cloud.gcs.analyticscore.client.GcsFileSystemOptions;
@@ -32,6 +33,7 @@ import com.google.cloud.hadoop.fs.gcs.auth.TestDelegationTokenBindingImpl;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions.ClientType;
 import com.google.cloud.storage.StorageOptions;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
@@ -52,23 +54,30 @@ public class AnalyticsCoreConfigMapperTest {
   @Rule public final TemporaryFolder tempFolder = new TemporaryFolder();
 
   /**
-   * Mappings emitted for every configuration: the user agent, default auth type, HTTP timeouts, and
-   * the transport selection derived from {@code fs.gs.client.type} / {@code fs.gs.bidi.enable}.
+   * Mappings emitted for every configuration (default HTTP protocol): the user agent, default auth
+   * type, HTTP timeouts, transport selection, and connector-applied Analytics Core read defaults.
    */
   private static final Map<String, String> EXPECTED_MANDATORY_MAPPINGS =
-      Map.of(
-          "fs.gs." + AnalyticsCoreConfigMapper.USER_AGENT_KEY,
-          GoogleHadoopFileSystem.GHFS_ID,
-          "fs.gs." + AnalyticsCoreConfigMapper.AUTH_TYPE_KEY,
-          "COMPUTE_ENGINE",
-          "fs.gs." + AnalyticsCoreConfigMapper.CLIENT_PROTOCOL_KEY,
-          Protocol.HTTP.name(),
-          "fs.gs." + AnalyticsCoreConfigMapper.BIDI_WRITE_ENABLED_KEY,
-          "false",
-          "fs.gs." + AnalyticsCoreConfigMapper.HTTP_CONNECT_TIMEOUT_KEY,
-          "5000",
-          "fs.gs." + AnalyticsCoreConfigMapper.HTTP_READ_TIMEOUT_KEY,
-          "5000");
+      ImmutableMap.<String, String>builder()
+          .put("fs.gs." + AnalyticsCoreConfigMapper.USER_AGENT_KEY, GoogleHadoopFileSystem.GHFS_ID)
+          .put("fs.gs." + AnalyticsCoreConfigMapper.AUTH_TYPE_KEY, "COMPUTE_ENGINE")
+          .put("fs.gs." + AnalyticsCoreConfigMapper.CLIENT_PROTOCOL_KEY, Protocol.HTTP.name())
+          .put("fs.gs." + AnalyticsCoreConfigMapper.BIDI_WRITE_ENABLED_KEY, "false")
+          .put("fs.gs." + AnalyticsCoreConfigMapper.HTTP_CONNECT_TIMEOUT_KEY, "5000")
+          .put("fs.gs." + AnalyticsCoreConfigMapper.HTTP_READ_TIMEOUT_KEY, "5000")
+          .put(
+              "fs.gs." + AnalyticsCoreConfigMapper.READ_THREAD_COUNT_KEY,
+              String.valueOf(
+                  GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(
+                      Runtime.getRuntime().availableProcessors())))
+          .put(
+              "fs.gs." + AnalyticsCoreConfigMapper.SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY,
+              String.valueOf(
+                  AnalyticsCoreConfigMapper.DEFAULT_SMALL_FILE_FOOTER_PREFETCH_SIZE_BYTES))
+          .put(
+              "fs.gs." + AnalyticsCoreConfigMapper.READ_CHUNK_SIZE_KEY,
+              String.valueOf(AnalyticsCoreConfigMapper.DEFAULT_READ_CHUNK_SIZE_BYTES))
+          .buildOrThrow();
 
   private static final String HTTP_MAX_RETRY =
       GoogleHadoopFileSystemConfiguration.GCS_HTTP_MAX_RETRY.getKey();
@@ -1593,5 +1602,130 @@ public class AnalyticsCoreConfigMapperTest {
               RETRY_MAX_DELAY_MS,
               RETRY_TOTAL_TIMEOUT_MS);
     }
+  }
+
+  @Test
+  public void
+      mapConfigs_readDefaults_httpProtocolParsesSafelyWithoutOverridingInplaceOrFooterCache() {
+    Configuration config = new Configuration(/* loadDefaults= */ false);
+
+    Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+    GcsFileSystemOptions options = GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.");
+    GcsReadOptions readOptions = options.getGcsClientOptions().getGcsReadOptions();
+    GcsCacheOptions cacheOptions = options.getGcsCacheOptions();
+
+    assertThat(mapped)
+        .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.INPLACE_SEEK_LIMIT_KEY);
+    assertThat(mapped)
+        .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.FOOTER_CACHE_ENABLED_KEY);
+    assertThat(mapped)
+        .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.RANDOM_READ_MIN_REQ_SIZE_KEY);
+
+    assertThat(readOptions.getChunkSize()).isEqualTo(Optional.of(0));
+    assertThat(readOptions.getFooterPrefetchSizeSmallFile()).isEqualTo(256 * 1024);
+    assertThat(readOptions.getInplaceSeekLimit()).isEqualTo(128 * 1024);
+    assertThat(readOptions.getRandomReadMinRequestSize()).isEqualTo(128 * 1024);
+    assertThat(cacheOptions.isFooterCacheEnabled()).isFalse();
+    assertThat(options.getReadThreadCount())
+        .isEqualTo(
+            GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(
+                Runtime.getRuntime().availableProcessors()));
+  }
+
+  @Test
+  public void mapConfigs_readDefaults_grpcAndBidiApply4KiBRandomReadMinRequestSize() {
+    for (boolean bidi : new boolean[] {false, true}) {
+      Configuration config = new Configuration(/* loadDefaults= */ false);
+      config.setEnum(
+          GoogleHadoopFileSystemConfiguration.GCS_CLIENT_TYPE.getKey(), ClientType.STORAGE_CLIENT);
+      config.setBoolean(
+          GoogleHadoopFileSystemConfiguration.GCS_OPERATION_BIDI_API_ENABLE.getKey(), bidi);
+
+      Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+      GcsReadOptions readOptions =
+          GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.")
+              .getGcsClientOptions()
+              .getGcsReadOptions();
+
+      assertThat(mapped)
+          .containsEntry("fs.gs." + AnalyticsCoreConfigMapper.RANDOM_READ_MIN_REQ_SIZE_KEY, "4096");
+      assertThat(readOptions.getRandomReadMinRequestSize()).isEqualTo(4096);
+      assertThat(readOptions.getChunkSize()).isEqualTo(Optional.of(0));
+    }
+
+    for (String passedProtocol : new String[] {"GRPC", "BIDI"}) {
+      Configuration config = new Configuration(/* loadDefaults= */ false);
+      config.set("fs.gs." + AnalyticsCoreConfigMapper.CLIENT_PROTOCOL_KEY, passedProtocol);
+
+      Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+
+      assertThat(mapped)
+          .containsEntry("fs.gs." + AnalyticsCoreConfigMapper.RANDOM_READ_MIN_REQ_SIZE_KEY, "4096");
+    }
+  }
+
+  @Test
+  public void mapConfigs_readDefaults_explicitConnectorKeysOverrideDefaults() {
+    Configuration config = new Configuration(/* loadDefaults= */ false);
+    config.setEnum(
+        GoogleHadoopFileSystemConfiguration.GCS_CLIENT_TYPE.getKey(), ClientType.STORAGE_CLIENT);
+    config.setInt(GoogleHadoopFileSystemConfiguration.GCS_VECTORED_READ_THREADS.getKey(), 64);
+    config.set(
+        GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_MIN_RANGE_REQUEST_SIZE.getKey(), "2m");
+    config.set(
+        GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_INPLACE_SEEK_LIMIT.getKey(), "512k");
+
+    Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+    GcsFileSystemOptions options = GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.");
+    GcsReadOptions readOptions = options.getGcsClientOptions().getGcsReadOptions();
+
+    assertThat(options.getReadThreadCount()).isEqualTo(64);
+    assertThat(readOptions.getRandomReadMinRequestSize()).isEqualTo(2 * 1024 * 1024);
+    assertThat(readOptions.getInplaceSeekLimit()).isEqualTo(512 * 1024);
+  }
+
+  @Test
+  public void mapConfigs_readDefaults_explicitAnalyticsCoreKeysOverrideDefaults() {
+    Configuration config = new Configuration(/* loadDefaults= */ false);
+    config.setEnum(
+        GoogleHadoopFileSystemConfiguration.GCS_CLIENT_TYPE.getKey(), ClientType.STORAGE_CLIENT);
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.READ_THREAD_COUNT_KEY, "32");
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY, "65536");
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.READ_CHUNK_SIZE_KEY, "8192");
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.RANDOM_READ_MIN_REQ_SIZE_KEY, "65536");
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.FOOTER_CACHE_ENABLED_KEY, "true");
+
+    Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+    GcsFileSystemOptions options = GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.");
+    GcsReadOptions readOptions = options.getGcsClientOptions().getGcsReadOptions();
+
+    assertThat(options.getReadThreadCount()).isEqualTo(32);
+    assertThat(readOptions.getFooterPrefetchSizeSmallFile()).isEqualTo(65536);
+    assertThat(readOptions.getChunkSize()).isEqualTo(Optional.of(8192));
+    assertThat(readOptions.getRandomReadMinRequestSize()).isEqualTo(65536);
+    assertThat(options.getGcsCacheOptions().isFooterCacheEnabled()).isTrue();
+  }
+
+  @Test
+  public void mapConfigs_readDefaults_blankAnalyticsCoreValuesFallBackToDefaults() {
+    Configuration config = new Configuration(/* loadDefaults= */ false);
+    config.setEnum(
+        GoogleHadoopFileSystemConfiguration.GCS_CLIENT_TYPE.getKey(), ClientType.STORAGE_CLIENT);
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.READ_THREAD_COUNT_KEY, "   ");
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY, "");
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.READ_CHUNK_SIZE_KEY, " \t ");
+    config.set("fs.gs." + AnalyticsCoreConfigMapper.RANDOM_READ_MIN_REQ_SIZE_KEY, "  ");
+
+    Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+    GcsFileSystemOptions options = GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.");
+    GcsReadOptions readOptions = options.getGcsClientOptions().getGcsReadOptions();
+
+    assertThat(options.getReadThreadCount())
+        .isEqualTo(
+            GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(
+                Runtime.getRuntime().availableProcessors()));
+    assertThat(readOptions.getFooterPrefetchSizeSmallFile()).isEqualTo(256 * 1024);
+    assertThat(readOptions.getChunkSize()).isEqualTo(Optional.of(0));
+    assertThat(readOptions.getRandomReadMinRequestSize()).isEqualTo(4096);
   }
 }
