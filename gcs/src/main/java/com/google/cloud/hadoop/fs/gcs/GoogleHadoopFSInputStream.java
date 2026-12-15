@@ -179,6 +179,8 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
   static GoogleHadoopFSInputStream create(
       GoogleHadoopFileSystem ghfs, URI gcsPath, long fileSize, FileSystem.Statistics statistics)
       throws IOException {
+    checkNotNull(ghfs, "ghfs must not be null");
+    checkNotNull(gcsPath, "gcsPath must not be null");
     logger.atFiner().log("create(gcsPath: %s, fileSize: %d)", gcsPath, fileSize);
     checkArgument(ghfs.isAnalyticsCoreEnabled(), "Analytics Core must be enabled");
     checkArgument(fileSize >= 0, "fileSize must be non-negative: %s", fileSize);

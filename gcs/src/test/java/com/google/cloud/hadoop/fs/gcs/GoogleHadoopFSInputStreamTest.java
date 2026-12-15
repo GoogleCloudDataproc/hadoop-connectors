@@ -475,4 +475,19 @@ public class GoogleHadoopFSInputStreamTest {
     assertThat(thrown).hasMessageThat().contains("Cannot open a directory for reading");
     verify(mockGhfs, never()).createAnalyticsCoreInputStream(any(GcsFileInfo.class));
   }
+
+  @Test
+  public void create_withNullArgumentsAndExplicitSize_throwsNPE() {
+    NullPointerException ghfsThrown =
+        assertThrows(
+            NullPointerException.class,
+            () -> GoogleHadoopFSInputStream.create(null, gcsPath, 0L, statistics));
+    assertThat(ghfsThrown).hasMessageThat().contains("ghfs must not be null");
+
+    NullPointerException pathThrown =
+        assertThrows(
+            NullPointerException.class,
+            () -> GoogleHadoopFSInputStream.create(mockGhfs, (URI) null, 0L, statistics));
+    assertThat(pathThrown).hasMessageThat().contains("gcsPath must not be null");
+  }
 }
