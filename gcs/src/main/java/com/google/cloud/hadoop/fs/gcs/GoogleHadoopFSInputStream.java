@@ -117,7 +117,8 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
           conf != null
               ? GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_FAST_FAIL_ON_NOT_FOUND_ENABLE
                   .get(conf, conf::getBoolean)
-              : shouldPreFetchFileInfo(ghfs.getGcsFs().getOptions());
+              : GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_FAST_FAIL_ON_NOT_FOUND_ENABLE
+                  .getDefault();
       if (!preFetchFileInfo) {
         // fast-fail disabled: open without a metadata request, a missing object fails on first
         // read.
