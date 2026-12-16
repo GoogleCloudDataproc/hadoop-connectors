@@ -1908,12 +1908,8 @@ public abstract class GoogleCloudStorageFileSystemNewIntegrationTestBase {
 
   private void warmHnBucketCacheAndResetTracker(GoogleCloudStorageFileSystem fs)
       throws IOException {
-    if (gcsfsIHelper != null && gcsfsIHelper.sharedBucketName1 != null) {
-      fs.getGcs().isHnBucket(URI.create("gs://" + gcsfsIHelper.sharedBucketName1 + "/"));
-    }
-    if (gcsRequestsTracker != null) {
-      gcsRequestsTracker.reset();
-    }
+    fs.getGcs().isHnBucket(URI.create("gs://" + gcsfsIHelper.sharedBucketName1 + "/"));
+    gcsRequestsTracker.reset();
   }
 
   protected abstract GoogleCloudStorageFileSystem createGcsFs(

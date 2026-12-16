@@ -2688,6 +2688,29 @@ public class GoogleCloudStorageTest {
   }
 
   @Test
+  public void testIsHnBucket_failedLookupIsNotCached() throws Exception {
+    BucketStorageLayout layout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    MockHttpTransport transport =
+        mockTransport(jsonErrorResponse(ErrorResponses.NOT_FOUND), jsonDataResponse(layout));
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    String bucketName = "hns-bucket-lookup-fails";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    assertThrows(GoogleJsonResponseException.class, () -> gcs.isHnBucket(bucketUri));
+    assertThat(gcs.isHnBucket(bucketUri)).isTrue();
+
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(
+            getBucketStorageLayoutRequestString(bucketName),
+            getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
   public void listObjectInfo_objects() throws IOException {
     String prefix = "foo/bar/baz/";
 
