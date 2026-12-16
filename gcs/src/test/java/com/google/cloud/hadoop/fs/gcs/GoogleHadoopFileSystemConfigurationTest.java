@@ -581,6 +581,18 @@ public class GoogleHadoopFileSystemConfigurationTest {
   }
 
   @Test
+  public void defaultVectoredReadThreadCount_clampsBetween16And128() {
+    assertThat(GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(1)).isEqualTo(16);
+    assertThat(GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(8)).isEqualTo(16);
+    assertThat(GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(16))
+        .isEqualTo(32);
+    assertThat(GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(64))
+        .isEqualTo(128);
+    assertThat(GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(100))
+        .isEqualTo(128);
+  }
+
+  @Test
   public void createItemsConflictCheckStagingSkipProperties() {
     Configuration config = new Configuration();
     assertThat(
