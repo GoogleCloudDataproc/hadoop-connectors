@@ -62,20 +62,6 @@ public abstract class GoogleCloudStorageFileSystemNewIntegrationTestBase {
   protected static RetryHttpInitializer httpRequestsInitializer;
   protected static GoogleCloudStorageFileSystemIntegrationHelper gcsfsIHelper;
 
-  /**
-   * Warms the static HNS cache for the shared test buckets, so that the request strings tracked by
-   * each test do not depend on which test happens to trigger the lookup first.
-   */
-  protected static void warmHnBucketCache() throws IOException {
-    GoogleCloudStorage gcs = gcsfsIHelper.gcsfs.getGcs();
-    for (String bucketName :
-        List.of(gcsfsIHelper.sharedBucketName1, gcsfsIHelper.sharedBucketName2)) {
-      gcs.isHnBucket(
-          UriPaths.fromStringPathComponents(
-              bucketName, /* objectName= */ null, /* allowEmptyObjectName= */ true));
-    }
-  }
-
   @Rule public TestName name = new TestName();
 
   protected TrackingHttpRequestInitializer gcsRequestsTracker;
@@ -1908,6 +1894,24 @@ public abstract class GoogleCloudStorageFileSystemNewIntegrationTestBase {
     return fileInfos.stream().map(FileInfo::getPath).collect(toList());
   }
 
-  protected abstract GoogleCloudStorageFileSystem newGcsFs(
+  /**
+   * Creates a new {@link GoogleCloudStorageFileSystem}, warms its per-instance HNS bucket-layout
+   * cache for the shared test bucket, and resets {@link #gcsRequestsTracker} so test assertions
+   * only observe requests issued by the test itself.
+   */
+  protected final GoogleCloudStorageFileSystem newGcsFs(
+      GoogleCloudStorageFileSystemOptions gcsfsOptions) throws IOException {
+    GoogleCloudStorageFileSystem fs = createGcsFs(gcsfsOptions);
+    warmHnBucketCacheAndResetTracker(fs);
+    return fs;
+  }
+
+  private void warmHnBucketCacheAndResetTracker(GoogleCloudStorageFileSystem fs)
+      throws IOException {
+    fs.getGcs().isHnBucket(URI.create("gs://" + gcsfsIHelper.sharedBucketName1 + "/"));
+    gcsRequestsTracker.reset();
+  }
+
+  protected abstract GoogleCloudStorageFileSystem createGcsFs(
       GoogleCloudStorageFileSystemOptions gcsfsOptions) throws IOException;
 }
