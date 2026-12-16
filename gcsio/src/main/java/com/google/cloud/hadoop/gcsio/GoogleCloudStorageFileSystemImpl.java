@@ -1321,22 +1321,21 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     if (objectName.equals("_SUCCESS") || objectName.endsWith("/_SUCCESS")) {
       return true;
     }
-    return hasDirectorySegment(objectName, "_temporary/", "/_temporary/")
-        || hasDirectorySegment(objectName, ".staging/", "/.staging/")
-        || hasDirectoryPrefix(objectName, ".spark-staging-", "/.spark-staging-")
-        || hasDirectoryPrefix(objectName, ".hive-staging", "/.hive-staging");
+    return hasDirectorySegment(objectName, "_temporary/")
+        || hasDirectorySegment(objectName, ".staging/")
+        || hasDirectoryPrefix(objectName, ".spark-staging-")
+        || hasDirectoryPrefix(objectName, ".hive-staging");
   }
 
-  private static boolean hasDirectorySegment(
-      String objectName, String rootSegment, String nestedSegment) {
-    return objectName.startsWith(rootSegment) || objectName.contains(nestedSegment);
+  private static boolean hasDirectorySegment(String objectName, String segment) {
+    return objectName.startsWith(segment) || objectName.contains("/" + segment);
   }
 
-  private static boolean hasDirectoryPrefix(
-      String objectName, String rootPrefix, String nestedPrefix) {
-    if (objectName.startsWith(rootPrefix)) {
-      return objectName.indexOf('/', rootPrefix.length()) >= 0;
+  private static boolean hasDirectoryPrefix(String objectName, String prefix) {
+    if (objectName.startsWith(prefix)) {
+      return objectName.indexOf('/', prefix.length()) >= 0;
     }
+    String nestedPrefix = "/" + prefix;
     int idx = objectName.indexOf(nestedPrefix);
     return idx >= 0 && objectName.indexOf('/', idx + nestedPrefix.length()) >= 0;
   }
