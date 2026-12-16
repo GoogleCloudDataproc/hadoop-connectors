@@ -213,5 +213,22 @@ public final class DefaultsSnapshotTest {
         .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.RETRY_MAX_ATTEMPTS_KEY);
     assertThat(mapped)
         .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.RETRY_TOTAL_TIMEOUT_MS_KEY);
+    assertThat(
+            Integer.parseInt(
+                mapped.get("fs.gs." + AnalyticsCoreConfigMapper.READ_THREAD_COUNT_KEY)))
+        .isAtLeast(16);
+    assertThat(
+            Integer.parseInt(
+                mapped.get("fs.gs." + AnalyticsCoreConfigMapper.READ_THREAD_COUNT_KEY)))
+        .isAtMost(128);
+    assertThat(mapped.get("fs.gs." + AnalyticsCoreConfigMapper.SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY))
+        .isEqualTo("262144");
+    assertThat(mapped.get("fs.gs." + AnalyticsCoreConfigMapper.READ_CHUNK_SIZE_KEY)).isEqualTo("0");
+    assertThat(mapped)
+        .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.RANDOM_READ_MIN_REQ_SIZE_KEY);
+    assertThat(mapped)
+        .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.FOOTER_CACHE_ENABLED_KEY);
+    assertThat(mapped)
+        .doesNotContainKey("fs.gs." + AnalyticsCoreConfigMapper.INPLACE_SEEK_LIMIT_KEY);
   }
 }
