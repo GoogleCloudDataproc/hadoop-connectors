@@ -408,7 +408,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
       }
       if (isAnalyticsCoreEnabled()
           || isAnalyticsCoreWriteEnabled()
-          || GCS_LAZY_INITIALIZATION_ENABLE.get(config, config::getBoolean)) {
+          || Boolean.TRUE.equals(GCS_LAZY_INITIALIZATION_ENABLE.get(config, config::getBoolean))) {
         gcsFsSupplier =
             Suppliers.memoize(
                 () -> {
@@ -475,7 +475,8 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
    * auth config, unless a Hadoop token plugin supplies the identity, in which case the connector
    * builds the credentials and injects them.
    */
-  private GcsFileSystem createAnalyticsGcsFs(Configuration config) throws IOException {
+  @VisibleForTesting
+  GcsFileSystem createAnalyticsGcsFs(Configuration config) throws IOException {
     try {
       Map<String, String> mappedProperties =
           AnalyticsCoreConfigMapper.mapConfigs(config, GCS_CONFIG_PREFIX + ".");

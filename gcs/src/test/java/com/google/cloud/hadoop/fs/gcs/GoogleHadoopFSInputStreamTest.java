@@ -45,6 +45,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -459,8 +460,8 @@ public class GoogleHadoopFSInputStreamTest {
     VectoredIOImpl mockVectoredIO = mock(VectoredIOImpl.class);
     when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(false);
     when(mockGhfs.getVectoredIOSupplier()).thenReturn(() -> mockVectoredIO);
-    when(mockGcsFs.open(eq(fileInfo), any()))
-        .thenReturn(mock(java.nio.channels.SeekableByteChannel.class));
+    SeekableByteChannel mockChannel = mock(SeekableByteChannel.class);
+    when(mockGcsFs.open(eq(fileInfo), any())).thenReturn(mockChannel);
     GoogleHadoopFSInputStream inputStream =
         GoogleHadoopFSInputStream.create(mockGhfs, fileInfo, statistics);
     FileRange range = FileRange.createFileRange(0L, 100);
