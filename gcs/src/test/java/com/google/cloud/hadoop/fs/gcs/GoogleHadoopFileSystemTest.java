@@ -36,6 +36,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
@@ -88,6 +89,8 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.function.IntFunction;
 import java.util.logging.Formatter;
 import java.util.logging.Level;
@@ -101,6 +104,7 @@ import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.FutureDataInputStreamBuilder;
 import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.permission.FsPermission;
@@ -1511,7 +1515,16 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
                 1,
                 64 * 1024 * 1024L,
                 0L,
-                new Path("viewfs:///dir/file.parquet")));
+                new Path("viewfs:///dir/file.parquet")),
+            new FileStatus(
+                content.length, false, 1, 64 * 1024 * 1024L, 0L, new Path("/other/file.parquet")),
+            new FileStatus(
+                content.length,
+                false,
+                1,
+                64 * 1024 * 1024L,
+                0L,
+                new Path(URI.create("gs://test-bucket/dir/%2e%2e/file.parquet"))));
 
     try {
       for (FileStatus unusableStatus : unusableStatuses) {
@@ -1591,6 +1604,93 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     } finally {
       fs.close();
     }
+  }
+
+  @Test
+  public void openFile_plainFileStatusFallbackEdges_andCacheOptionGuards() throws Exception {
+    byte[] content = "edge-fallback-content".getBytes(UTF_8);
+    Configuration acConfig = new Configuration();
+    acConfig.setBoolean("fs.gs.analytics.core.enable", true);
+
+    GoogleCloudStorageFileSystem spyMemoryGcsFs = createSpyInMemoryGcsFs();
+    GoogleHadoopFileSystem acFsInstance = new GoogleHadoopFileSystem(spyMemoryGcsFs);
+    acFsInstance.initialize(new URI("gs://test-bucket/"), acConfig);
+    Path filePath = new Path("gs://test-bucket/dir/edge.parquet");
+    URI gcsUri = URI.create("gs://test-bucket/dir/edge.parquet");
+    FileInfo fallbackFileInfo =
+        FileInfo.fromItemInfo(
+            GoogleCloudStorageItemInfo.createObject(
+                new StorageResourceId("test-bucket", "dir/edge.parquet", /* generationId= */ 55L),
+                /* creationTime= */ 0L,
+                /* modificationTime= */ 0L,
+                /* size= */ content.length,
+                "application/octet-stream",
+                /* contentEncoding= */ null,
+                /* metadata= */ ImmutableMap.of(),
+                /* contentGeneration= */ 55L,
+                /* metaGeneration= */ 1L,
+                /* verificationAttributes= */ null));
+    doReturn(fallbackFileInfo).when(spyMemoryGcsFs).getFileInfoObject(gcsUri);
+
+    GcsFileSystem spyAcFs = createSpyAnalyticsCoreGcsFs(acConfig);
+    doAnswer(invocation -> new InMemoryVectoredReadChannel(content, /* missing= */ false))
+        .when(spyAcFs)
+        .open(any(GcsFileInfo.class), any(GcsReadOptions.class));
+
+    try {
+      FileStatus plainStatus =
+          new FileStatus(content.length, false, 1, 64 * 1024 * 1024L, 0L, filePath);
+
+      // Unknown mandatory openFile option throws IAE and closes scope cleanly.
+      FutureDataInputStreamBuilder mandatoryBuilder =
+          acFsInstance.openFile(filePath).must("unknown.mandatory.key", "val");
+      assertThrows(IllegalArgumentException.class, mandatoryBuilder::build);
+
+      // Null FileStatus falls back to metadata lookup.
+      acFsInstance.setAnalyticsCoreGcsFs(spyAcFs);
+      clearInvocations(spyMemoryGcsFs, spyAcFs);
+      try (FSDataInputStream in = acFsInstance.openFile(filePath).build().get()) {
+        assertThat(in.readAllBytes()).isEqualTo(content);
+      }
+      verify(spyMemoryGcsFs).getFileInfoObject(gcsUri);
+
+      // Uninitialized analyticsCoreGcsFs falls back to metadata lookup.
+      acFsInstance.setAnalyticsCoreGcsFs(null);
+      clearInvocations(spyMemoryGcsFs);
+      CompletableFuture<FSDataInputStream> noAcFuture =
+          acFsInstance.openFile(filePath).withFileStatus(plainStatus).build();
+      assertThrows(ExecutionException.class, noAcFuture::get);
+      verify(spyMemoryGcsFs).getFileInfoObject(gcsUri);
+    } finally {
+      acFsInstance.close();
+    }
+
+    // Analytics Core disabled falls back to legacy open even with a plain FileStatus.
+    Configuration legacyConfig = new Configuration();
+    legacyConfig.setBoolean("fs.gs.analytics.core.enable", false);
+    GoogleCloudStorageFileSystem legacySpyGcsFs = createSpyInMemoryGcsFs();
+    GoogleHadoopFileSystem legacyFs = new GoogleHadoopFileSystem(legacySpyGcsFs);
+    legacyFs.initialize(new URI("gs://test-bucket/"), legacyConfig);
+    try {
+      FileStatus plainStatus =
+          new FileStatus(content.length, false, 1, 64 * 1024 * 1024L, 0L, filePath);
+      CompletableFuture<FSDataInputStream> legacyFuture =
+          legacyFs.openFile(filePath).withFileStatus(plainStatus).build();
+      assertThrows(ExecutionException.class, legacyFuture::get);
+      verify(legacySpyGcsFs).getFileInfoObject(gcsUri);
+    } finally {
+      legacyFs.close();
+    }
+
+    // Direct null/empty-options guards on isAnalyticsCoreCacheEnabled.
+    assertThat(GoogleHadoopFileSystem.isAnalyticsCoreCacheEnabled(null)).isFalse();
+    GcsFileSystem mockAcFs = mock(GcsFileSystem.class);
+    when(mockAcFs.getFileSystemOptions()).thenReturn(null);
+    assertThat(GoogleHadoopFileSystem.isAnalyticsCoreCacheEnabled(mockAcFs)).isFalse();
+    GcsFileSystemOptions mockOptions = mock(GcsFileSystemOptions.class);
+    when(mockOptions.getGcsCacheOptions()).thenReturn(null);
+    when(mockAcFs.getFileSystemOptions()).thenReturn(mockOptions);
+    assertThat(GoogleHadoopFileSystem.isAnalyticsCoreCacheEnabled(mockAcFs)).isFalse();
   }
 
   private static GoogleCloudStorageFileSystem createSpyInMemoryGcsFs() throws IOException {

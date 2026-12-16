@@ -1612,7 +1612,8 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
     return result;
   }
 
-  private static boolean isAnalyticsCoreCacheEnabled(@Nullable GcsFileSystem acFs) {
+  @VisibleForTesting
+  static boolean isAnalyticsCoreCacheEnabled(@Nullable GcsFileSystem acFs) {
     if (acFs == null) {
       return false;
     }

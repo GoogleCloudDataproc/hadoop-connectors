@@ -466,12 +466,11 @@ public class GoogleHadoopFSInputStreamTest {
   public void create_withExplicitSizeAndDirectoryPath_throwsIAE() throws IOException {
     when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(true);
 
+    URI directoryUri = URI.create("gs://test-bucket/dir/");
     IllegalArgumentException thrown =
         assertThrows(
             IllegalArgumentException.class,
-            () ->
-                GoogleHadoopFSInputStream.create(
-                    mockGhfs, URI.create("gs://test-bucket/dir/"), 0L, statistics));
+            () -> GoogleHadoopFSInputStream.create(mockGhfs, directoryUri, 0L, statistics));
     assertThat(thrown).hasMessageThat().contains("Cannot open a directory for reading");
     verify(mockGhfs, never()).createAnalyticsCoreInputStream(any(GcsFileInfo.class));
   }
