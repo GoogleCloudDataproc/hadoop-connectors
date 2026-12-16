@@ -285,9 +285,9 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
 
       try {
         checkNoFilesConflictingWithDirs(resourceId);
-      } catch (Throwable t) {
+      } catch (Exception e) {
         conflictingDirExist.cancel(/* mayInterruptIfRunning= */ true);
-        throw t;
+        throw e;
       }
 
       // Check if a directory with the same name exists.
@@ -1318,27 +1318,27 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     if (isNullOrEmpty(objectName)) {
       return false;
     }
-    int start = 0;
-    int slash;
-    while ((slash = objectName.indexOf('/', start)) >= 0) {
-      if (isStagingDirSegment(objectName, start, slash)) {
-        return true;
-      }
-      start = slash + 1;
+    if (objectName.equals("_SUCCESS") || objectName.endsWith("/_SUCCESS")) {
+      return true;
     }
-    return matchesSegment(objectName, start, objectName.length() - start, "_SUCCESS");
+    return hasDirectorySegment(objectName, "_temporary/", "/_temporary/")
+        || hasDirectorySegment(objectName, ".staging/", "/.staging/")
+        || hasDirectoryPrefix(objectName, ".spark-staging-", "/.spark-staging-")
+        || hasDirectoryPrefix(objectName, ".hive-staging", "/.hive-staging");
   }
 
-  private static boolean isStagingDirSegment(String objectName, int start, int end) {
-    int len = end - start;
-    return matchesSegment(objectName, start, len, "_temporary")
-        || matchesSegment(objectName, start, len, ".staging")
-        || objectName.startsWith(".spark-staging-", start)
-        || objectName.startsWith(".hive-staging", start);
+  private static boolean hasDirectorySegment(
+      String objectName, String rootSegment, String nestedSegment) {
+    return objectName.startsWith(rootSegment) || objectName.contains(nestedSegment);
   }
 
-  private static boolean matchesSegment(String s, int start, int len, String literal) {
-    return len == literal.length() && s.regionMatches(start, literal, 0, len);
+  private static boolean hasDirectoryPrefix(
+      String objectName, String rootPrefix, String nestedPrefix) {
+    if (objectName.startsWith(rootPrefix)) {
+      return objectName.indexOf('/', rootPrefix.length()) >= 0;
+    }
+    int idx = objectName.indexOf(nestedPrefix);
+    return idx >= 0 && objectName.indexOf('/', idx + nestedPrefix.length()) >= 0;
   }
 
   private void checkNoFilesConflictingWithDirs(StorageResourceId resourceId) throws IOException {
