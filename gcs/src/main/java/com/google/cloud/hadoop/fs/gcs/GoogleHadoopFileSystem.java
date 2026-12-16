@@ -1586,7 +1586,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
         GcsFileSystem acFs = this.analyticsCoreGcsFs;
         if (isAnalyticsCoreEnabled()
             && acFs != null
-            && !isAnalyticsCoreFooterCacheEnabled(acFs)
+            && !isAnalyticsCoreCacheEnabled(acFs)
             && isPlainFileStatusUsableForAnalyticsCore(gcsPath, fileStatus)) {
           long fileSize = fileStatus.getLen();
           return openStreamAsync(
@@ -1612,14 +1612,16 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
     return result;
   }
 
-  private static boolean isAnalyticsCoreFooterCacheEnabled(@Nullable GcsFileSystem acFs) {
+  private static boolean isAnalyticsCoreCacheEnabled(@Nullable GcsFileSystem acFs) {
     if (acFs == null) {
       return false;
     }
     GcsFileSystemOptions fileSystemOptions = acFs.getFileSystemOptions();
-    return fileSystemOptions != null
-        && fileSystemOptions.getGcsCacheOptions() != null
-        && fileSystemOptions.getGcsCacheOptions().isFooterCacheEnabled();
+    if (fileSystemOptions == null || fileSystemOptions.getGcsCacheOptions() == null) {
+      return false;
+    }
+    return fileSystemOptions.getGcsCacheOptions().isFooterCacheEnabled()
+        || fileSystemOptions.getGcsCacheOptions().isSmallObjectCacheEnabled();
   }
 
   private boolean isPlainFileStatusUsableForAnalyticsCore(

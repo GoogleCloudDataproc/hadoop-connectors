@@ -1534,10 +1534,20 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
   @Test
   public void openFile_withPlainFileStatus_footerCacheEnabled_fallsBackToMetadataLookup()
       throws Exception {
-    byte[] content = "footer-cache-fallback-content".getBytes(UTF_8);
+    assertPlainFileStatusCacheFallback("fs.gs.analytics-core.footer.cache.enabled");
+  }
+
+  @Test
+  public void openFile_withPlainFileStatus_smallObjectCacheEnabled_fallsBackToMetadataLookup()
+      throws Exception {
+    assertPlainFileStatusCacheFallback("fs.gs.analytics-core.small-file.cache.enabled");
+  }
+
+  private void assertPlainFileStatusCacheFallback(String cachePropertyKey) throws Exception {
+    byte[] content = "cache-fallback-content".getBytes(UTF_8);
     Configuration config = new Configuration();
     config.setBoolean("fs.gs.analytics.core.enable", true);
-    config.setBoolean("fs.gs.analytics-core.footer.cache.enabled", true);
+    config.setBoolean(cachePropertyKey, true);
 
     GoogleCloudStorageFileSystem spyMemoryGcsFs = createSpyInMemoryGcsFs();
     GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem(spyMemoryGcsFs);
