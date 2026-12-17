@@ -1576,9 +1576,10 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
    * <p>Returning {@code false} guarantees zero mutations. When batch moves are supported, an empty
    * {@code srcToDst} map is a no-op returning {@code true}. Moves are not atomic as a group and
    * execute concurrently without rolling back on error: if one entry fails (for example, a missing
-   * source object or directory path), remaining entries still execute and this method throws {@link
-   * java.io.FileNotFoundException} or {@link IOException} (or a composite {@link IOException} with
-   * individual failures attached via {@link Throwable#getSuppressed()} when multiple entries fail).
+   * source object or directory path), this method waits for all remaining entries in the batch to
+   * complete before throwing {@link java.io.FileNotFoundException} or {@link IOException} (or a
+   * composite {@link IOException} with all individual failures attached via {@link
+   * Throwable#getSuppressed()} when multiple entries fail).
    *
    * @param srcToDst mapping from source paths to destination paths.
    * @return {@code true} if all objects were moved (or {@code srcToDst} was empty while batch moves
@@ -1631,6 +1632,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
                 srcPath);
             checkArgument(destinations.add(dstId), "Duplicate move destination: %s", dstPath);
           }
+          // Reject chained/swapped moves (e.g. A->B, B->C) since batch moves execute concurrently.
           for (StorageResourceId dstId : destinations) {
             checkArgument(
                 !storageMap.containsKey(dstId),
