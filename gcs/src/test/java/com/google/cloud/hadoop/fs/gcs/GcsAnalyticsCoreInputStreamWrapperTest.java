@@ -350,4 +350,32 @@ public class GcsAnalyticsCoreInputStreamWrapperTest {
     assertThat(future2.isCompletedExceptionally()).isFalse();
     assertThat(sizeProviderCalls.get()).isEqualTo(0);
   }
+
+  @Test
+  public void position_zeroOnZeroByteFileAtZero_returnsSelfWithoutSeek() throws IOException {
+    GcsAnalyticsCoreInputStreamWrapper zeroAdapter =
+        new GcsAnalyticsCoreInputStreamWrapper(mockInputStream, 0L);
+    when(mockInputStream.getPos()).thenReturn(0L);
+
+    assertThat(zeroAdapter.position(0L)).isSameInstanceAs(zeroAdapter);
+    verify(mockInputStream, never()).seek(0L);
+  }
+
+  @Test
+  public void position_nonZeroOnZeroByteFile_throwsEOFException() throws IOException {
+    GcsAnalyticsCoreInputStreamWrapper zeroAdapter =
+        new GcsAnalyticsCoreInputStreamWrapper(mockInputStream, 0L);
+    when(mockInputStream.getPos()).thenReturn(0L);
+
+    assertThrows(EOFException.class, () -> zeroAdapter.position(1L));
+    verify(mockInputStream, never()).seek(1L);
+  }
+
+  @Test
+  public void position_currentPositionOnNonEmptyFile_returnsSelfWithoutSeek() throws IOException {
+    when(mockInputStream.getPos()).thenReturn(128L);
+
+    assertThat(adapter.position(128L)).isSameInstanceAs(adapter);
+    verify(mockInputStream, never()).seek(128L);
+  }
 }
