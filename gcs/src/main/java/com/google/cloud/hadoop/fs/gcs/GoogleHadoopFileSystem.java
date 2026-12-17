@@ -1579,29 +1579,35 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
    * HNS/Rapid buckets, missing destination folders are created automatically and emptied source
    * folders remain).
    *
-   * <p>Returning {@code false} guarantees zero mutations. When batch moves are supported, an empty
-   * {@code srcToDst} map is a no-op returning {@code true}. Moves are not atomic as a group and
-   * execute concurrently without rolling back on error: if one entry fails (for example, a missing
-   * source object or directory path), this method waits for all remaining entries in the batch to
-   * complete before throwing {@link java.io.FileNotFoundException} or {@link IOException} (or a
-   * composite {@link IOException} with all individual failures attached via {@link
-   * Throwable#getSuppressed()} when multiple entries fail).
+   * <p>Callers should check {@link #hasPathCapability(Path, String)} with {@link
+   * GcsConnectorCapabilities#BATCH_MOVE} before invoking this method. An empty {@code srcToDst} map
+   * is a no-op.
+   *
+   * <p>Moves are not atomic as a group and execute concurrently without rolling back on error: if
+   * one entry fails (for example, a missing source object), this method waits for all remaining
+   * entries in the batch to complete before throwing {@link java.io.FileNotFoundException} or
+   * {@link IOException} (or a composite {@link IOException} with all individual failures attached
+   * via {@link Throwable#getSuppressed()} when multiple entries fail).
+   *
+   * <p>Do not naively retry this method after a timeout or {@link IOException}: a timed-out GCS
+   * move may have already completed server-side, so retrying without the original idempotency token
+   * can fail with {@link java.io.FileNotFoundException}.
    *
    * @param srcToDst mapping from source paths to destination paths.
-   * @return {@code true} if all objects were moved (or {@code srcToDst} was empty while batch moves
-   *     are supported); {@code false} if batch-move preconditions are unmet (for example, move
-   *     disabled or downscoped tokens).
-   * @throws IOException if the file system is closed or an underlying storage move fails (partial
-   *     moves may have occurred).
+   * @throws UnsupportedOperationException if batch move is not supported by this filesystem
+   *     instance (for example, move operation disabled or downscoped tokens; guaranteed zero
+   *     mutations).
    * @throws IllegalArgumentException if any path belongs to a different scheme or bucket, resolves
    *     to a bucket root, contains {@code .} or {@code ..} segments, maps to itself, duplicates a
    *     qualified source or destination, or overlaps another entry's source and destination
    *     (guaranteed zero mutations).
+   * @throws IOException if the file system is closed or an underlying storage move fails (partial
+   *     moves may have occurred).
    */
   @InterfaceStability.Unstable
-  public boolean moveFiles(Map<Path, Path> srcToDst) throws IOException {
+  public void moveFiles(Map<Path, Path> srcToDst) throws IOException {
     checkNotNull(srcToDst, "srcToDst must not be null");
-    return trackDurationWithTracing(
+    trackDurationWithTracing(
         instrumentation,
         globalStorageStatistics,
         GhfsStatistic.INVOCATION_MOVE_FILES,
@@ -1611,10 +1617,12 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
           logger.atFiner().log("moveFiles(size: %d)", srcToDst.size());
           checkOpen();
           if (!supportsBatchMove()) {
-            return false;
+            throw new UnsupportedOperationException(
+                "Batch move is not supported (requires move operation enabled and non-downscoped"
+                    + " credentials)");
           }
           if (srcToDst.isEmpty()) {
-            return true;
+            return null;
           }
           Map<StorageResourceId, StorageResourceId> storageMap =
               Maps.newLinkedHashMapWithExpectedSize(srcToDst.size());
@@ -1646,7 +1654,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
                 dstId);
           }
           getGcsFs().getGcs().move(storageMap);
-          return true;
+          return null;
         });
   }
 

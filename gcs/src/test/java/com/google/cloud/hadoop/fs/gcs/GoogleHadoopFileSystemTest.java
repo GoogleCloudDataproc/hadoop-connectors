@@ -1040,7 +1040,7 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
   }
 
   @Test
-  public void moveFiles_movesObjectsTracksStatsAndHandlesFallbacks() throws Exception {
+  public void moveFiles_movesObjectsAndTracksStats() throws Exception {
     GoogleHadoopFileSystem openFs = (GoogleHadoopFileSystem) ghfs;
     Path baseDir = new Path(openFs.getWorkingDirectory(), "move_files_test");
     String specialName = "part:001?a=1#b%20%25 file.parquet";
@@ -1057,7 +1057,7 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     moves.put(src2, dst2);
 
     try (LogCapture logs = new LogCapture(GoogleHadoopFileSystem.class)) {
-      assertThat(openFs.moveFiles(moves)).isTrue();
+      openFs.moveFiles(moves);
       assertThat(logs.invocationIdOf("moveFiles(size: 2)")).isNotEmpty();
     }
     assertThat(InvocationIdContext.getInvocationId()).isEmpty();
@@ -1067,63 +1067,7 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     assertThat(openFs.exists(src2)).isFalse();
 
     // Empty map succeeds as a no-op.
-    assertThat(openFs.moveFiles(Collections.emptyMap())).isTrue();
-
-    // Cross-bucket / wrong scheme throws IllegalArgumentException without mutating files.
-    Path existingSrc = new Path(baseDir, "tmp/untouched.parquet");
-    createFile(existingSrc, new byte[] {7});
-    assertThat(
-            assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                    openFs.moveFiles(
-                        Collections.singletonMap(
-                            new Path("gs://other-bucket/a"), new Path(baseDir, "out/a")))))
-        .hasMessageThat()
-        .contains("Wrong bucket");
-    assertThat(
-            assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                    openFs.moveFiles(
-                        Collections.singletonMap(existingSrc, new Path("file:///tmp/out/a")))))
-        .hasMessageThat()
-        .contains("Wrong scheme");
-    assertThat(readBytes(openFs, existingSrc)).isEqualTo(new byte[] {7});
-
-    // Self-move, duplicate source, duplicate destination, overlapping src/dst, and bucket root.
-    assertThat(
-            assertThrows(
-                IllegalArgumentException.class,
-                () -> openFs.moveFiles(Collections.singletonMap(existingSrc, existingSrc))))
-        .hasMessageThat()
-        .contains("Move destination must differ from source");
-
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> openFs.moveFiles(Collections.singletonMap(new Path("/"), dst1)));
-
-    Map<Path, Path> duplicateSrc = new LinkedHashMap<>();
-    duplicateSrc.put(new Path("/dup/a"), new Path(baseDir, "out/1"));
-    duplicateSrc.put(
-        new Path("gs://" + openFs.getUri().getAuthority() + "/dup/a"), new Path(baseDir, "out/2"));
-    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(duplicateSrc)))
-        .hasMessageThat()
-        .contains("Duplicate normalized source path");
-
-    Map<Path, Path> duplicateDst = new LinkedHashMap<>();
-    duplicateDst.put(new Path(baseDir, "dup/a"), new Path(baseDir, "out/x"));
-    duplicateDst.put(new Path(baseDir, "dup/b"), new Path(baseDir, "out/x"));
-    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(duplicateDst)))
-        .hasMessageThat()
-        .contains("Duplicate move destination");
-
-    Map<Path, Path> overlapping = new LinkedHashMap<>();
-    overlapping.put(new Path(baseDir, "ov/a"), new Path(baseDir, "ov/b"));
-    overlapping.put(new Path(baseDir, "ov/b"), new Path(baseDir, "ov/c"));
-    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(overlapping)))
-        .hasMessageThat()
-        .contains("overlaps with a source");
+    openFs.moveFiles(Collections.emptyMap());
 
     // Partial failure: existing file moves while missing source propagates FileNotFoundException.
     Path partialSrc = new Path(baseDir, "tmp/partial-ok.parquet");
@@ -1150,7 +1094,61 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
                 .getIOStatistics()
                 .counters()
                 .get(GhfsStatistic.INVOCATION_MOVE_FILES.getSymbol()))
-        .isEqualTo(11L);
+        .isEqualTo(4L);
+  }
+
+  @Test
+  public void moveFiles_validatesInputsAndPreconditions() throws Exception {
+    GoogleHadoopFileSystem openFs = (GoogleHadoopFileSystem) ghfs;
+    Path baseDir = new Path(openFs.getWorkingDirectory(), "move_files_validation_test");
+    Path dst1 = new Path(baseDir, "out/p=1/part-0.parquet");
+    Path existingSrc = new Path(baseDir, "tmp/untouched.parquet");
+    createFile(existingSrc, new byte[] {7});
+
+    // Cross-bucket / wrong scheme throws IllegalArgumentException without mutating files.
+    Map<Path, Path> wrongBucket =
+        Collections.singletonMap(new Path("gs://other-bucket/a"), new Path(baseDir, "out/a"));
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(wrongBucket)))
+        .hasMessageThat()
+        .contains("Wrong bucket");
+
+    Map<Path, Path> wrongScheme =
+        Collections.singletonMap(existingSrc, new Path("file:///tmp/out/a"));
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(wrongScheme)))
+        .hasMessageThat()
+        .contains("Wrong scheme");
+    assertThat(readBytes(openFs, existingSrc)).isEqualTo(new byte[] {7});
+
+    // Self-move, bucket root, duplicate source, duplicate destination, and overlapping src/dst.
+    Map<Path, Path> selfMove = Collections.singletonMap(existingSrc, existingSrc);
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(selfMove)))
+        .hasMessageThat()
+        .contains("Move destination must differ from source");
+
+    Map<Path, Path> rootMove = Collections.singletonMap(new Path("/"), dst1);
+    assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(rootMove));
+
+    Map<Path, Path> duplicateSrc = new LinkedHashMap<>();
+    duplicateSrc.put(new Path("/dup/a"), new Path(baseDir, "out/1"));
+    duplicateSrc.put(
+        new Path("gs://" + openFs.getUri().getAuthority() + "/dup/a"), new Path(baseDir, "out/2"));
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(duplicateSrc)))
+        .hasMessageThat()
+        .contains("Duplicate normalized source path");
+
+    Map<Path, Path> duplicateDst = new LinkedHashMap<>();
+    duplicateDst.put(new Path(baseDir, "dup/a"), new Path(baseDir, "out/x"));
+    duplicateDst.put(new Path(baseDir, "dup/b"), new Path(baseDir, "out/x"));
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(duplicateDst)))
+        .hasMessageThat()
+        .contains("Duplicate move destination");
+
+    Map<Path, Path> overlapping = new LinkedHashMap<>();
+    overlapping.put(new Path(baseDir, "ov/a"), new Path(baseDir, "ov/b"));
+    overlapping.put(new Path(baseDir, "ov/b"), new Path(baseDir, "ov/c"));
+    assertThat(assertThrows(IllegalArgumentException.class, () -> openFs.moveFiles(overlapping)))
+        .hasMessageThat()
+        .contains("overlaps with a source");
 
     // Null map and null map entries throw NullPointerException.
     assertThrows(NullPointerException.class, () -> openFs.moveFiles(null));
@@ -1158,24 +1156,25 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     nullKey.put(null, dst1);
     assertThrows(NullPointerException.class, () -> openFs.moveFiles(nullKey));
     Map<Path, Path> nullVal = new HashMap<>();
-    nullVal.put(src1, null);
+    nullVal.put(existingSrc, null);
     assertThrows(NullPointerException.class, () -> openFs.moveFiles(nullVal));
 
-    // Move disabled returns false (including for empty map).
+    // Move disabled throws UnsupportedOperationException (including for empty map).
     try (GoogleHadoopFileSystem moveDisabledFs = createMoveDisabledFs()) {
-      assertThat(moveDisabledFs.moveFiles(Collections.emptyMap())).isFalse();
-      assertThat(
-              moveDisabledFs.moveFiles(
-                  Collections.singletonMap(
-                      new Path(moveDisabledFs.getWorkingDirectory(), "a"),
-                      new Path(moveDisabledFs.getWorkingDirectory(), "b"))))
-          .isFalse();
+      Map<Path, Path> emptyMap = Collections.emptyMap();
+      assertThrows(UnsupportedOperationException.class, () -> moveDisabledFs.moveFiles(emptyMap));
+      Map<Path, Path> disabledMove =
+          Collections.singletonMap(
+              new Path(moveDisabledFs.getWorkingDirectory(), "a"),
+              new Path(moveDisabledFs.getWorkingDirectory(), "b"));
+      assertThrows(
+          UnsupportedOperationException.class, () -> moveDisabledFs.moveFiles(disabledMove));
     }
 
     try (GoogleHadoopFileSystem closedFs = createInMemoryGoogleHadoopFileSystem()) {
       closedFs.close();
-      IOException closedEx =
-          assertThrows(IOException.class, () -> closedFs.moveFiles(Collections.emptyMap()));
+      Map<Path, Path> emptyMap = Collections.emptyMap();
+      IOException closedEx = assertThrows(IOException.class, () -> closedFs.moveFiles(emptyMap));
       assertThat(closedEx).hasMessageThat().contains("closed or not initialized");
       assertThat(InvocationIdContext.getInvocationId()).isEmpty();
     }
