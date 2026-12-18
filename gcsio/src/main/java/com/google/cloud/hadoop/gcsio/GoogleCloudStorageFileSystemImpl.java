@@ -283,12 +283,7 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
                   () -> getFileInfoInternal(dirId, /* inferImplicitDirectories */ true).exists())
               : immediateFuture(false);
 
-      try {
-        checkNoFilesConflictingWithDirs(resourceId);
-      } catch (Exception e) {
-        conflictingDirExist.cancel(/* mayInterruptIfRunning= */ true);
-        throw e;
-      }
+      checkNoFilesConflictingWithDirs(resourceId);
 
       // Check if a directory with the same name exists.
       if (getFromFuture(conflictingDirExist)) {

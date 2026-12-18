@@ -98,7 +98,10 @@
     committer staging directories (`_temporary`, `.staging`, `.spark-staging-*`,
     `.hive-staging*`) and for `_SUCCESS` marker file creation. Target-object
     `overwrite=false` checks remain enforced; pre-existing file/directory
-    collisions along skipped paths are not checked.
+    collisions along skipped paths (including ancestor segments above the
+    staging directory such as the output path and its parent directories) are
+    not checked. Only enable when output paths and their parents are known not
+    to collide with existing files.
 
 *   `fs.gs.glob.algorithm` (default: `CONCURRENT`)
 

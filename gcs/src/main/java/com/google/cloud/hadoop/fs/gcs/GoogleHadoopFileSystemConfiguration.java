@@ -228,7 +228,9 @@ public class GoogleHadoopFileSystemConfiguration {
    * Configuration key for skipping item conflict checks during file and directory creation when the
    * target path is for or under a committer staging directory ({@code _temporary}, {@code
    * .staging}, {@code .spark-staging-*}, {@code .hive-staging*}) or is a {@code _SUCCESS} marker
-   * file. Effective only when {@link #GCS_CREATE_ITEMS_CONFLICT_CHECK_ENABLE} is {@code true}.
+   * file. Note that this also skips conflict checks for ancestor path segments above the staging
+   * directory (including the output path and its parents). Effective only when {@link
+   * #GCS_CREATE_ITEMS_CONFLICT_CHECK_ENABLE} is {@code true}.
    */
   public static final HadoopConfigurationProperty<Boolean>
       GCS_CREATE_ITEMS_CONFLICT_CHECK_STAGING_SKIP_ENABLE =
