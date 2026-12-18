@@ -147,6 +147,7 @@ public class GoogleHadoopFileSystemConfigurationTest {
           put("fs.gs.bidi.cache.max.size", 100);
           put("fs.gs.bidi.cache.expire.sec", 600);
           put("fs.gs.operation.compose.delete-source.enable", false);
+          put("fs.gs.outputstream.direct.upload.success.marker.enable", false);
         }
       };
 
@@ -366,6 +367,18 @@ public class GoogleHadoopFileSystemConfigurationTest {
         GoogleHadoopFileSystemConfiguration.getGcsOptionsBuilder(config).build();
 
     assertThat(options.getUniverseDomain()).isEqualTo("config-universe.com");
+  }
+
+  @Test
+  public void getGcsOptionsBuilder_propagatesDirectUploadSuccessMarkerEnable() {
+    Configuration config = new Configuration(false);
+    config.setBoolean("fs.gs.outputstream.direct.upload.success.marker.enable", true);
+
+    assertThat(
+            GoogleHadoopFileSystemConfiguration.getGcsOptionsBuilder(config)
+                .build()
+                .isDirectUploadSuccessMarkerEnabled())
+        .isTrue();
   }
 
   @Test

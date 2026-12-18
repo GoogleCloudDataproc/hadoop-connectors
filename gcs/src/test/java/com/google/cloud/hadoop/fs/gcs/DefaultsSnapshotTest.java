@@ -95,6 +95,7 @@ public final class DefaultsSnapshotTest {
     assertThat(gcs.isHnBucketRenameEnabled()).isTrue();
     assertThat(gcs.isHnOptimizationEnabled()).isFalse();
     assertThat(gcs.isComposeDeleteSourceEnabled()).isFalse();
+    assertThat(gcs.isDirectUploadSuccessMarkerEnabled()).isFalse();
     assertThat(gcs.isGrpcEnabled()).isFalse();
     assertThat(gcs.isGrpcWriteEnabled()).isFalse();
     assertThat(gcs.isDirectPathPreferred()).isTrue();

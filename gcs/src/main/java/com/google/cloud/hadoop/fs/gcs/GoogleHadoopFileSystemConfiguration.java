@@ -358,6 +358,16 @@ public class GoogleHadoopFileSystemConfiguration {
           AsyncWriteChannelOptions.DEFAULT.isDirectUploadEnabled());
 
   /**
+   * Configuration key for enabling single-request direct upload without a pre-create generation
+   * lookup when unconditionally overwriting {@code _SUCCESS} marker files.
+   */
+  public static final HadoopConfigurationProperty<Boolean>
+      GCS_OUTPUT_STREAM_DIRECT_UPLOAD_SUCCESS_MARKER_ENABLE =
+          new HadoopConfigurationProperty<>(
+              "fs.gs.outputstream.direct.upload.success.marker.enable",
+              GoogleCloudStorageOptions.DEFAULT.isDirectUploadSuccessMarkerEnabled());
+
+  /**
    * Configuration key for the minimal time interval between consecutive sync/hsync/hflush calls.
    */
   public static final HadoopConfigurationProperty<Long> GCS_OUTPUT_STREAM_SYNC_MIN_INTERVAL =
@@ -793,7 +803,9 @@ public class GoogleHadoopFileSystemConfiguration {
             GCS_APPENDABLE_OBJECTS_FINALIZE_BEFORE_CLOSE.get(config, config::getBoolean))
         .setHnOptimizationEnabled(GCS_HNS_OPTIMIZATION_ENABLE.get(config, config::getBoolean))
         .setComposeDeleteSourceEnabled(
-            GCS_COMPOSE_DELETE_SOURCE_ENABLE.get(config, config::getBoolean));
+            GCS_COMPOSE_DELETE_SOURCE_ENABLE.get(config, config::getBoolean))
+        .setDirectUploadSuccessMarkerEnabled(
+            GCS_OUTPUT_STREAM_DIRECT_UPLOAD_SUCCESS_MARKER_ENABLE.get(config, config::getBoolean));
   }
 
   /**
