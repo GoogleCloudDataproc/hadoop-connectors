@@ -70,6 +70,7 @@ public final class DefaultsSnapshotTest {
         .isEqualTo(Duration.ofSeconds(5));
     assertThat(fsOptions.isStatusParallelEnabled()).isTrue();
     assertThat(fsOptions.isEnsureNoConflictingItems()).isTrue();
+    assertThat(fsOptions.isSkipConflictCheckForStagingPathsEnabled()).isFalse();
     assertThat(fsOptions.isCloudLoggingEnabled()).isFalse();
     assertThat(fsOptions.isAnalyticsCoreEnabled()).isFalse();
     assertThat(fsOptions.isAnalyticsCoreWriteEnabled()).isFalse();
