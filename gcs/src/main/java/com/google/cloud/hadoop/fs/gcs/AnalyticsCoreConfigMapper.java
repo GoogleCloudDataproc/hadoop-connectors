@@ -17,6 +17,7 @@ package com.google.cloud.hadoop.fs.gcs;
 
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.DELEGATION_TOKEN_BINDING_CLASS;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_CONFIG_PREFIX;
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Strings.isNullOrEmpty;
 
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions.Protocol;
@@ -24,6 +25,7 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions.ClientT
 import com.google.cloud.hadoop.util.HadoopConfigurationProperty;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration.AuthenticationType;
+import com.google.cloud.hadoop.util.HttpTransportFactory;
 import com.google.cloud.hadoop.util.RedactedString;
 import com.google.cloud.hadoop.util.RequesterPaysOptions.RequesterPaysMode;
 import com.google.common.annotations.VisibleForTesting;
@@ -33,10 +35,12 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.util.StringUtils.TraditionalBinaryPrefix;
 
 /** Maps GCS Hadoop Connector configurations to GCS Analytics Core configurations. */
 final class AnalyticsCoreConfigMapper {
@@ -82,6 +86,24 @@ final class AnalyticsCoreConfigMapper {
   static final String PROXY_ADDRESS_KEY = "analytics-core.auth.proxy.address";
   static final String PROXY_USERNAME_KEY = "analytics-core.auth.proxy.username";
   static final String PROXY_PASSWORD_KEY = "analytics-core.auth.proxy.password";
+  static final String HTTP_CONNECT_TIMEOUT_KEY = "analytics-core.auth.http.connect-timeout-ms";
+  static final String HTTP_READ_TIMEOUT_KEY = "analytics-core.auth.http.read-timeout-ms";
+  static final String RETRY_MAX_ATTEMPTS_KEY = "analytics-core.retry.max-attempts";
+  static final String RETRY_TOTAL_TIMEOUT_MS_KEY = "analytics-core.retry.total-timeout-ms";
+  static final String FOOTER_CACHE_ENABLED_KEY = "analytics-core.footer.cache.enabled";
+  static final String SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY =
+      "analytics-core.small-file.footer.prefetch.size-bytes";
+  static final String READ_CHUNK_SIZE_KEY = "channel.read.chunk-size-bytes";
+
+  static final int DEFAULT_SMALL_FILE_FOOTER_PREFETCH_SIZE_BYTES = 256 * 1024;
+  static final int DEFAULT_RANDOM_READ_MIN_REQUEST_SIZE_BYTES = 4 * 1024;
+  static final int DEFAULT_READ_CHUNK_SIZE_BYTES = 0;
+
+  /**
+   * Maximum total elapsed time for Apiary HTTP retries (30 minutes, matching {@code
+   * com.google.cloud.hadoop.util.RetryHttpInitializer}).
+   */
+  static final long APIARY_MAX_RETRY_ELAPSED_TIME_MS = 1_800_000L;
 
   private static final String WORKLOAD_IDENTITY_FEDERATION_VALUE = "WORKLOAD_IDENTITY_FEDERATION";
 
@@ -155,7 +177,14 @@ final class AnalyticsCoreConfigMapper {
               HadoopCredentialsConfiguration.PROXY_PASSWORD_SUFFIX.getKey())
           .withPrefixes(KEY_PREFIXES);
 
-  private static final ImmutableMap<String, String> HADOOP_TO_ANALYTICS_CORE_KEY_MAPPINGS =
+  private static final HadoopConfigurationProperty<Long> HTTP_READ_TIMEOUT =
+      new HadoopConfigurationProperty<>(
+              HadoopCredentialsConfiguration.READ_TIMEOUT_SUFFIX.getKey(),
+              HadoopCredentialsConfiguration.READ_TIMEOUT_SUFFIX.getDefault())
+          .withPrefixes(KEY_PREFIXES);
+
+  @VisibleForTesting
+  static final ImmutableMap<String, String> HADOOP_TO_ANALYTICS_CORE_KEY_MAPPINGS =
       ImmutableMap.<String, String>builder()
           .put(GoogleHadoopFileSystemConfiguration.GCS_PROJECT_ID.getKey(), PROJECT_ID_KEY)
           .put(GoogleHadoopFileSystemConfiguration.GCS_ROOT_URL.getKey(), SERVICE_HOST_KEY)
@@ -207,18 +236,76 @@ final class AnalyticsCoreConfigMapper {
               GoogleHadoopFileSystemConfiguration.GCS_UNIVERSE_DOMAIN.getKey(), UNIVERSE_DOMAIN_KEY)
           .build();
 
+  /**
+   * Connector keys read with {@link Configuration#getLongBytes}, whose values may carry a binary
+   * prefix (e.g. {@code 8m}, as set by Hadoop 3.5's {@code core-default.xml}) and must be converted
+   * to a plain byte count before being handed to Analytics Core.
+   *
+   * <p>Keep in sync with the {@code getLongBytes} readers in {@link
+   * GoogleHadoopFileSystemConfiguration}. Every key here must also be present in {@link
+   * #HADOOP_TO_ANALYTICS_CORE_KEY_MAPPINGS} (enforced by a unit test). Keys read with {@code
+   * getInt} (e.g. {@code fs.gs.vectored.read.threads}) are deliberately excluded, since the
+   * connector itself rejects binary prefixes for them.
+   *
+   * <p>Note: Analytics Core 1.6.0 parses all of these options as {@code int}, so converted values
+   * above {@link Integer#MAX_VALUE} (e.g. {@code 4g}) are rejected by Analytics Core even though
+   * the connector accepts them as {@code long}.
+   */
+  @VisibleForTesting
+  static final ImmutableSet<String> BYTE_SIZE_KEYS =
+      ImmutableSet.of(
+          GoogleHadoopFileSystemConfiguration.GCS_VECTORED_READ_RANGE_MIN_SEEK.getKey(),
+          GoogleHadoopFileSystemConfiguration.GCS_VECTORED_READ_MERGED_RANGE_MAX_SIZE.getKey(),
+          GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_INPLACE_SEEK_LIMIT.getKey(),
+          GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_MIN_RANGE_REQUEST_SIZE.getKey(),
+          GoogleHadoopFileSystemConfiguration.GCS_OUTPUT_STREAM_UPLOAD_CHUNK_SIZE.getKey(),
+          GoogleHadoopFileSystemConfiguration.GCS_PCU_BUFFER_CAPACITY.getKey());
+
   private AnalyticsCoreConfigMapper() {
     // Utility class
   }
 
   /**
-   * Maps configurations from Hadoop Configuration to a map suitable for Analytics Core. If a
-   * configuration flag is not set by the user, Analytics Core defaults will be used.
+   * Maps configurations from Hadoop Configuration to a map suitable for Analytics Core.
+   *
+   * <p>When a configuration flag is not explicitly set (or is blank) via either its mapped {@code
+   * fs.gs.*} key or its native Analytics Core key, the connector supplies tuned read defaults for
+   * {@code analytics-core.read.thread.count}, {@code
+   * analytics-core.small-file.footer.prefetch.size-bytes} (256 KiB), {@code
+   * channel.read.chunk-size-bytes} (0, bypassing the {@code java-storage} internal 2 MiB buffer),
+   * and {@code analytics-core.random-read.min-request-size} (4 KiB on {@link Protocol#GRPC} and
+   * {@link Protocol#BIDI}; {@link Protocol#HTTP} keeps Analytics Core's 128 KiB default to avoid
+   * small-read HTTP request amplification). {@code analytics-core.read.inplace-seek-limit-bytes}
+   * and {@code analytics-core.footer.cache.enabled} are intentionally left at Analytics Core's
+   * built-in defaults (128 KiB and {@code false}, respectively) unless explicitly configured by the
+   * user.
    *
    * <p>Auth and proxy settings are translated from their connector spelling ({@code fs.gs.auth.*},
    * {@code fs.gs.proxy.*}, {@code fs.gs.token.server.url}) to the {@code analytics-core.auth.*}
    * keys, resolving JCEKS secrets and impersonation the same way the connector does. Auth keys set
-   * directly in the Analytics Core spelling are ignored.
+   * directly in the Analytics Core spelling are ignored. The HTTP timeouts are always mapped, so
+   * Analytics Core uses the same timeouts as the connector.
+   *
+   * <p>When Analytics Core builds credentials and transports from these mapped keys instead of
+   * {@link HadoopCredentialsConfiguration}, the following behavior differences apply:
+   *
+   * <ul>
+   *   <li>{@code UNAUTHENTICATED} builds unauthenticated credentials instead of failing with a
+   *       {@code NullPointerException}.
+   *   <li>{@code fs.gs.token.server.url} uses the JVM default trust store instead of Google's
+   *       bundled {@code google.p12} trust store. Empty or whitespace-only URLs are treated as
+   *       unset, and {@code APPLICATION_DEFAULT} logs a warning if the resolved credential ignores
+   *       the URL.
+   *   <li>{@code fs.gs.http.connect-timeout} and {@code fs.gs.http.read-timeout} also apply to
+   *       Analytics Core's HTTP data plane. Negative values fail at initialization on all Analytics
+   *       Core paths, and values above {@link Integer#MAX_VALUE} ms fail on HTTP or Analytics Core
+   *       credential transports.
+   *   <li>Missing service-account keyfiles or Workload Identity Federation files throw {@link
+   *       java.nio.file.NoSuchFileException} (an {@link IOException}) instead of {@link
+   *       java.io.FileNotFoundException}.
+   *   <li>Leading and trailing whitespace is trimmed from file paths, OAuth client secrets, refresh
+   *       tokens, and proxy passwords.
+   * </ul>
    *
    * @param config The Hadoop configuration.
    * @param prefix The prefix used for Analytics Core properties (e.g., "fs.gs.").
@@ -267,12 +354,15 @@ final class AnalyticsCoreConfigMapper {
     mappedProperties.put(
         prefix + USER_AGENT_KEY, GoogleHadoopFileSystemConfiguration.getApplicationName(config));
 
-    mapTransportProtocol(config, mappedProperties, prefix);
+    Optional<Protocol> protocol = mapTransportProtocol(config, mappedProperties, prefix);
+    populateReadDefaults(mappedProperties, prefix, protocol);
+    mapRetryConfigs(config, mappedProperties, prefix, protocol);
 
     mapEncryptionKey(config, mappedProperties, prefix);
 
     removeSweptAuthKeys(mappedProperties, prefix);
     mapProxyConfigs(config, prefix, mappedProperties);
+    mapHttpTimeouts(config, prefix, mappedProperties);
     mapAuthIdentityConfigs(config, prefix, mappedProperties);
 
     return mappedProperties;
@@ -280,10 +370,11 @@ final class AnalyticsCoreConfigMapper {
 
   /**
    * Maps {@code fs.gs.client.type} / {@code fs.gs.bidi.enable} to Analytics Core's {@code
-   * client.protocol}. Appendable writes are enabled for {@link Protocol#BIDI} unless {@code
-   * channel.write.bidi.enabled} is set explicitly.
+   * client.protocol} and returns the resolved {@link Protocol} (if recognized). Appendable writes
+   * are enabled for {@link Protocol#BIDI} unless {@code channel.write.bidi.enabled} is set
+   * explicitly.
    */
-  private static void mapTransportProtocol(
+  private static Optional<Protocol> mapTransportProtocol(
       Configuration config, Map<String, String> map, String prefix) {
     boolean transportConfigured =
         config.get(GoogleHadoopFileSystemConfiguration.GCS_CLIENT_TYPE.getKey()) != null
@@ -296,21 +387,117 @@ final class AnalyticsCoreConfigMapper {
     map.remove(GoogleHadoopFileSystemConfiguration.GCS_OPERATION_BIDI_API_ENABLE.getKey());
 
     String protocolKey = prefix + CLIENT_PROTOCOL_KEY;
-    Protocol protocol = toProtocol(config);
+    Optional<Protocol> resolvedProtocol;
     if (transportConfigured || !map.containsKey(protocolKey)) {
+      Protocol protocol = toProtocol(config);
       map.put(protocolKey, protocol.name());
+      resolvedProtocol = Optional.of(protocol);
     } else {
-      protocol = parseProtocol(map.get(protocolKey)).orElse(protocol);
+      resolvedProtocol = parseProtocol(map.get(protocolKey));
     }
 
     String bidiWriteKey = prefix + BIDI_WRITE_ENABLED_KEY;
     // Explicit channel.write.bidi.enabled wins (opt-out for non-zonal buckets).
     if (!map.containsKey(bidiWriteKey)) {
-      map.put(bidiWriteKey, String.valueOf(protocol == Protocol.BIDI));
+      boolean isBidi = resolvedProtocol.isPresent() && resolvedProtocol.get() == Protocol.BIDI;
+      map.put(bidiWriteKey, String.valueOf(isBidi));
     }
     if (!Boolean.parseBoolean(map.get(bidiWriteKey))) {
       // Only meaningful for appendable writes.
       map.remove(prefix + BIDI_WRITE_FINALIZE_ON_CLOSE_KEY);
+    }
+    return resolvedProtocol;
+  }
+
+  /**
+   * Applies connector read defaults without overriding explicit user settings (neither mapped
+   * {@code fs.gs.*} keys nor direct Analytics Core keys).
+   */
+  private static void populateReadDefaults(
+      Map<String, String> map, String prefix, Optional<Protocol> protocol) {
+    putDefaultIfBlank(
+        map,
+        prefix + READ_THREAD_COUNT_KEY,
+        String.valueOf(
+            GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(
+                Runtime.getRuntime().availableProcessors())));
+    putDefaultIfBlank(
+        map,
+        prefix + SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY,
+        String.valueOf(DEFAULT_SMALL_FILE_FOOTER_PREFETCH_SIZE_BYTES));
+    putDefaultIfBlank(
+        map, prefix + READ_CHUNK_SIZE_KEY, String.valueOf(DEFAULT_READ_CHUNK_SIZE_BYTES));
+    if (protocol.isPresent()
+        && (protocol.get() == Protocol.GRPC || protocol.get() == Protocol.BIDI)) {
+      putDefaultIfBlank(
+          map,
+          prefix + RANDOM_READ_MIN_REQ_SIZE_KEY,
+          String.valueOf(DEFAULT_RANDOM_READ_MIN_REQUEST_SIZE_BYTES));
+    }
+  }
+
+  /**
+   * Maps an explicitly set {@code fs.gs.http.max.retry} onto {@code analytics-core.retry.*} when
+   * the resolved protocol is {@link Protocol#HTTP}. When the key is not set, nothing is added and
+   * the {@code java-storage} default {@code RetrySettings} apply.
+   *
+   * <p>The retry count is mapped as {@code max-attempts = retries + 1} and overrides a
+   * passed-through {@code analytics-core.retry.max-attempts}. When {@code retries > 0}, the total
+   * timeout is raised to the Apiary client's 30 minutes ({@link #APIARY_MAX_RETRY_ELAPSED_TIME_MS})
+   * unless {@code analytics-core.retry.total-timeout-ms} is passed through: under the {@code
+   * java-storage} default of 50 seconds the timeout ends the retries after about five requests, so
+   * a higher attempt count alone would have no effect. When {@code retries == 0} (single attempt,
+   * fail-fast), {@code total-timeout-ms} is left unset so deadlines are not widened. The backoff
+   * delays stay at the {@code java-storage} defaults.
+   *
+   * <p>For {@link Protocol#GRPC} and {@link Protocol#BIDI} the key is ignored, as the legacy {@code
+   * STORAGE_CLIENT} ignores it. The connector's {@code fs.gs.http.max.retry} key is removed from
+   * the map for all protocols.
+   */
+  private static void mapRetryConfigs(
+      Configuration config, Map<String, String> map, String prefix, Optional<Protocol> protocol) {
+    String maxRetryHadoopKey = GoogleHadoopFileSystemConfiguration.GCS_HTTP_MAX_RETRY.getKey();
+    map.remove(maxRetryHadoopKey);
+
+    if (!protocol.isPresent() || protocol.get() != Protocol.HTTP) {
+      return;
+    }
+    if (config.get(maxRetryHadoopKey) == null) {
+      return;
+    }
+
+    long maxRetries = parseMaxHttpRetries(config);
+    map.put(prefix + RETRY_MAX_ATTEMPTS_KEY, String.valueOf(maxRetries + 1L));
+    if (maxRetries > 0) {
+      putDefaultIfBlank(
+          map,
+          prefix + RETRY_TOTAL_TIMEOUT_MS_KEY,
+          String.valueOf(APIARY_MAX_RETRY_ELAPSED_TIME_MS));
+    }
+  }
+
+  private static int parseMaxHttpRetries(Configuration config) {
+    String key = GoogleHadoopFileSystemConfiguration.GCS_HTTP_MAX_RETRY.getKey();
+    int maxRetries;
+    try {
+      maxRetries =
+          GoogleHadoopFileSystemConfiguration.GCS_HTTP_MAX_RETRY.get(config, config::getInt);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Invalid integer value '%s' for key %s (expected non-negative integer)",
+              config.get(key), key),
+          e);
+    }
+    checkArgument(
+        maxRetries >= 0, "Invalid value %s for key %s: must be non-negative", maxRetries, key);
+    return maxRetries;
+  }
+
+  private static void putDefaultIfBlank(Map<String, String> map, String key, String defaultValue) {
+    String existing = map.get(key);
+    if (existing == null || existing.trim().isEmpty()) {
+      map.put(key, defaultValue);
     }
   }
 
@@ -341,6 +528,16 @@ final class AnalyticsCoreConfigMapper {
   }
 
   /**
+   * Returns whether a Hadoop token plugin ({@code ACCESS_TOKEN_PROVIDER} or a delegation token
+   * binding) supplies the identity, in which case the connector builds the credentials itself.
+   */
+  static boolean usesHadoopTokenProvider(Configuration config) {
+    return AUTHENTICATION_TYPE.get(config, config::getEnum)
+            == AuthenticationType.ACCESS_TOKEN_PROVIDER
+        || !isNullOrEmpty(DELEGATION_TOKEN_BINDING_CLASS.get(config, config::get));
+  }
+
+  /**
    * Maps {@code fs.gs.encryption.key} via {@code getPassword} so JCEKS secrets are resolved for
    * both CSEK reads and writes.
    */
@@ -357,9 +554,32 @@ final class AnalyticsCoreConfigMapper {
 
   private static void mapProxyConfigs(
       Configuration config, String prefix, Map<String, String> map) {
-    mapStringProperty(config, map, PROXY_ADDRESS, prefix + PROXY_ADDRESS_KEY);
+    URI parsedProxy =
+        HttpTransportFactory.parseProxyAddress(PROXY_ADDRESS.get(config, config::get));
+    if (parsedProxy != null) {
+      map.put(
+          prefix + PROXY_ADDRESS_KEY,
+          (parsedProxy.getScheme() == null ? "" : "http://") + parsedProxy.getRawAuthority());
+    }
     mapSecretProperty(config, map, PROXY_USERNAME, prefix + PROXY_USERNAME_KEY);
     mapSecretProperty(config, map, PROXY_PASSWORD, prefix + PROXY_PASSWORD_KEY);
+  }
+
+  /**
+   * Maps the HTTP timeouts in milliseconds. {@code 0} means no timeout in both the connector and
+   * Analytics Core.
+   */
+  private static void mapHttpTimeouts(
+      Configuration config, String prefix, Map<String, String> map) {
+    map.put(
+        prefix + HTTP_CONNECT_TIMEOUT_KEY,
+        Long.toString(
+            GoogleHadoopFileSystemConfiguration.GCS_HTTP_CONNECT_TIMEOUT
+                .getTimeDuration(config)
+                .toMillis()));
+    map.put(
+        prefix + HTTP_READ_TIMEOUT_KEY,
+        Long.toString(HTTP_READ_TIMEOUT.getTimeDuration(config).toMillis()));
   }
 
   /**
@@ -370,11 +590,10 @@ final class AnalyticsCoreConfigMapper {
    */
   private static void mapAuthIdentityConfigs(
       Configuration config, String prefix, Map<String, String> map) {
-    AuthenticationType authType = AUTHENTICATION_TYPE.get(config, config::getEnum);
-    if (authType == AuthenticationType.ACCESS_TOKEN_PROVIDER
-        || !isNullOrEmpty(DELEGATION_TOKEN_BINDING_CLASS.get(config, config::get))) {
+    if (usesHadoopTokenProvider(config)) {
       return;
     }
+    AuthenticationType authType = AUTHENTICATION_TYPE.get(config, config::getEnum);
     map.put(prefix + AUTH_TYPE_KEY, toAnalyticsCoreAuthType(authType));
 
     switch (authType) {
@@ -410,7 +629,11 @@ final class AnalyticsCoreConfigMapper {
       Optional<String> impersonationServiceAccount =
           HadoopCredentialsConfiguration.getImpersonationServiceAccount(config, GCS_CONFIG_PREFIX);
       impersonationServiceAccount.ifPresent(
-          account -> map.put(prefix + IMPERSONATION_SERVICE_ACCOUNT_KEY, account));
+          account -> {
+            checkArgument(
+                !account.trim().isEmpty(), "Impersonation service account must not be blank");
+            map.put(prefix + IMPERSONATION_SERVICE_ACCOUNT_KEY, account);
+          });
     } catch (IOException e) {
       throw new UncheckedIOException("Failed to resolve impersonation service account", e);
     }
@@ -469,7 +692,10 @@ final class AnalyticsCoreConfigMapper {
       String hadoopKey, Map<String, String> map, String analyticsCoreKey) {
     String value = map.remove(hadoopKey);
     if (value != null) {
-      if (hadoopKey.equals(GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_FADVISE.getKey())) {
+      if (BYTE_SIZE_KEYS.contains(hadoopKey)) {
+        value = toBytes(hadoopKey, value);
+      } else if (hadoopKey.equals(
+          GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_FADVISE.getKey())) {
         value = toFileAccessPattern(value);
       } else if (hadoopKey.equals(
           GoogleHadoopFileSystemConfiguration.GCS_CLIENT_UPLOAD_TYPE.getKey())) {
@@ -479,6 +705,31 @@ final class AnalyticsCoreConfigMapper {
         value = toPartFileCleanupType(value);
       }
       map.put(analyticsCoreKey, value);
+    }
+  }
+
+  /**
+   * Converts a byte-size value that may carry a binary prefix (e.g. {@code 8m}, as set by Hadoop
+   * 3.5's {@code core-default.xml}) to a plain byte count, the same way the connector reads these
+   * keys via {@link Configuration#getLongBytes}. Analytics Core parses these values with {@link
+   * Integer#parseInt} and does not understand binary prefixes.
+   *
+   * <p>Malformed values throw {@link IllegalArgumentException} naming the key, for parity with
+   * {@code Configuration#getLongBytes}, which also fails on malformed input. Unlike the enum
+   * helpers below, this intentionally does <em>not</em> fall back to a default: a silently
+   * defaulted buffer or chunk size is an invisible performance cliff.
+   */
+  private static String toBytes(String hadoopKey, String value) {
+    try {
+      return String.valueOf(TraditionalBinaryPrefix.string2long(value.trim()));
+    } catch (RuntimeException e) {
+      // string2long surfaces IllegalArgumentException, NumberFormatException or
+      // StringIndexOutOfBoundsException (empty value); none of them name the key.
+      throw new IllegalArgumentException(
+          String.format(
+              "Invalid byte-size value '%s' for key %s (expected e.g. 8388608 or 8m)",
+              value, hadoopKey),
+          e);
     }
   }
 

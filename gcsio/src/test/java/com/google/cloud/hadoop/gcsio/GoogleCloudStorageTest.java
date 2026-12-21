@@ -120,6 +120,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 import javax.net.ssl.SSLException;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -176,6 +177,13 @@ public class GoogleCloudStorageTest {
             /* replaceRequestParams= */ false);
     trackingRequestInitializerWithoutRetries =
         new TrackingHttpRequestInitializer(/* replaceRequestParams= */ false);
+  }
+
+  @After
+  public void tearDown() {
+    // Some tests exercise code paths that re-assert the thread's interrupt status. Clear it so it
+    // does not leak into subsequent tests, which all run on the same thread.
+    Thread.interrupted();
   }
 
   private static StorageObject getStorageObjectForEmptyObjectWithMetadata(
@@ -1360,6 +1368,8 @@ public class GoogleCloudStorageTest {
         assertThrows(IOException.class, () -> readChannel.read(ByteBuffer.allocate(1)));
     assertThat(thrown).hasMessageThat().isEqualTo("read IOException");
     assertThat(thrown.getSuppressed()).isEqualTo(new Throwable[] {sleepException});
+    // The read channel restores the interrupt status; this also clears it.
+    assertThat(Thread.interrupted()).isTrue();
 
     assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
         .containsExactly(
@@ -2521,6 +2531,183 @@ public class GoogleCloudStorageTest {
         .containsExactly(getBucketStorageLayoutRequestString(testHnsBucket))
         .inOrder();
     assertThat(result).isFalse();
+  }
+
+  @Test
+  public void testIsHnBucket_cachesPerInstance() throws Exception {
+    BucketStorageLayout layout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    MockHttpTransport transport = mockTransport(jsonDataResponse(layout));
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    String bucketName = "hns-bucket-cached";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    assertThat(gcs.isHnBucket(bucketUri)).isTrue();
+    assertThat(gcs.isHnBucket(bucketUri)).isTrue();
+
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
+  public void testIsHnBucket_isolatedAcrossDifferentEndpoints() throws Exception {
+    String bucketName = "shared-hns-bucket";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    BucketStorageLayout enabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    TrackingHttpRequestInitializer customEndpointTracker = new TrackingHttpRequestInitializer();
+    GoogleCloudStorageOptions customEndpointOptions =
+        GCS_OPTIONS.toBuilder().setStorageRootUrl("https://custom-endpoint.example.com/").build();
+    GoogleCloudStorage customEndpointGcs =
+        mockedGcsImpl(
+            customEndpointOptions,
+            mockTransport(jsonDataResponse(enabledLayout)),
+            customEndpointTracker);
+
+    BucketStorageLayout disabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(false));
+    TrackingHttpRequestInitializer defaultEndpointTracker = new TrackingHttpRequestInitializer();
+    GoogleCloudStorage defaultEndpointGcs =
+        mockedGcsImpl(
+            GCS_OPTIONS, mockTransport(jsonDataResponse(disabledLayout)), defaultEndpointTracker);
+
+    assertThat(customEndpointGcs.isHnBucket(bucketUri)).isTrue();
+    assertThat(defaultEndpointGcs.isHnBucket(bucketUri)).isFalse();
+
+    assertThat(customEndpointTracker.getAllRequestStrings())
+        .containsExactly(
+            "GET:https://custom-endpoint.example.com/storage/v1/b/" + bucketName + "/storageLayout")
+        .inOrder();
+    assertThat(defaultEndpointTracker.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
+  public void testIsHnBucket_isolatedAcrossDifferentUniverseDomains() throws Exception {
+    String bucketName = "shared-universe-bucket";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    BucketStorageLayout enabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    TrackingHttpRequestInitializer customUniverseTracker = new TrackingHttpRequestInitializer();
+    GoogleCloudStorageOptions customUniverseOptions =
+        GCS_OPTIONS.toBuilder().setUniverseDomain("custom.universe.domain").build();
+    GoogleCloudStorage customUniverseGcs =
+        mockedGcsImpl(
+            customUniverseOptions,
+            mockTransport(jsonDataResponse(enabledLayout)),
+            customUniverseTracker);
+
+    BucketStorageLayout disabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(false));
+    TrackingHttpRequestInitializer defaultUniverseTracker = new TrackingHttpRequestInitializer();
+    GoogleCloudStorage defaultUniverseGcs =
+        mockedGcsImpl(
+            GCS_OPTIONS, mockTransport(jsonDataResponse(disabledLayout)), defaultUniverseTracker);
+
+    assertThat(customUniverseGcs.isHnBucket(bucketUri)).isTrue();
+    assertThat(defaultUniverseGcs.isHnBucket(bucketUri)).isFalse();
+
+    assertThat(customUniverseTracker.getAllRequestStrings())
+        .containsExactly(
+            "GET:https://storage.custom.universe.domain/storage/v1/b/"
+                + bucketName
+                + "/storageLayout")
+        .inOrder();
+    assertThat(defaultUniverseTracker.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
+  public void testIsHnBucket_isolatedAcrossInstances() throws Exception {
+    String bucketName = "shared-instance-bucket";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    BucketStorageLayout enabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    TrackingHttpRequestInitializer tracker1 = new TrackingHttpRequestInitializer();
+    GoogleCloudStorage gcs1 =
+        mockedGcsImpl(GCS_OPTIONS, mockTransport(jsonDataResponse(enabledLayout)), tracker1);
+
+    BucketStorageLayout disabledLayout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(false));
+    TrackingHttpRequestInitializer tracker2 = new TrackingHttpRequestInitializer();
+    GoogleCloudStorage gcs2 =
+        mockedGcsImpl(GCS_OPTIONS, mockTransport(jsonDataResponse(disabledLayout)), tracker2);
+
+    assertThat(gcs1.isHnBucket(bucketUri)).isTrue();
+    assertThat(gcs2.isHnBucket(bucketUri)).isFalse();
+
+    assertThat(tracker1.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+    assertThat(tracker2.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
+  public void testIsHnBucket_nullEnabledField() throws Exception {
+    BucketStorageLayout layout =
+        new BucketStorageLayout().setHierarchicalNamespace(new HierarchicalNamespace());
+    MockHttpTransport transport = mockTransport(jsonDataResponse(layout));
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    String bucketName = "hns-bucket-null-enabled";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    assertThat(gcs.isHnBucket(bucketUri)).isFalse();
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
+  }
+
+  @Test
+  public void testIsHnBucket_invalidArguments() throws Exception {
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, mockTransport(), trackingRequestInitializerWithRetries);
+
+    assertThrows(NullPointerException.class, () -> gcs.isHnBucket(null));
+    URI missingAuthorityUri = URI.create("gs:///obj");
+    assertThrows(IllegalArgumentException.class, () -> gcs.isHnBucket(missingAuthorityUri));
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings()).isEmpty();
+  }
+
+  @Test
+  public void testIsHnBucket_failedLookupIsNotCached() throws Exception {
+    BucketStorageLayout layout =
+        new BucketStorageLayout()
+            .setHierarchicalNamespace(new HierarchicalNamespace().setEnabled(true));
+    MockHttpTransport transport =
+        mockTransport(jsonErrorResponse(ErrorResponses.NOT_FOUND), jsonDataResponse(layout));
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    String bucketName = "hns-bucket-lookup-fails";
+    URI bucketUri = new URI("gs://" + bucketName);
+
+    assertThrows(GoogleJsonResponseException.class, () -> gcs.isHnBucket(bucketUri));
+    assertThat(gcs.isHnBucket(bucketUri)).isTrue();
+
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(
+            getBucketStorageLayoutRequestString(bucketName),
+            getBucketStorageLayoutRequestString(bucketName))
+        .inOrder();
   }
 
   @Test
@@ -3899,6 +4086,91 @@ public class GoogleCloudStorageTest {
   }
 
   @Test
+  public void testComposeObjects_withKmsKeyName() throws Exception {
+    String destination = "composedObject";
+    StorageResourceId destinationId = new StorageResourceId(BUCKET_NAME, destination);
+    StorageObject destinationObject = newStorageObject(BUCKET_NAME, destination);
+
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(BUCKET_NAME, "object1"),
+            new StorageResourceId(BUCKET_NAME, "object2"));
+
+    MockHttpTransport transport =
+        mockTransport(jsonDataResponse(destinationObject), jsonDataResponse(destinationObject));
+
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    String kmsKeyName = "projects/test-project/locations/us/keyRings/test-ring/cryptoKeys/test-key";
+    gcs.composeObjects(
+        sources, destinationId, CreateObjectOptions.builder().setKmsKeyName(kmsKeyName).build());
+
+    // First request is get (getWriteGeneration), second is compose
+    List<HttpRequest> requests = trackingRequestInitializerWithRetries.getAllRequests();
+    assertThat(requests).hasSize(2);
+    assertThat(requests.get(1).getUrl().getFirst("kmsKeyName")).isEqualTo(kmsKeyName);
+  }
+
+  @Test
+  public void testComposeObjects_withoutKmsKeyName() throws Exception {
+    String destination = "composedObject";
+    StorageResourceId destinationId = new StorageResourceId(BUCKET_NAME, destination);
+    StorageObject destinationObject = newStorageObject(BUCKET_NAME, destination);
+
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(BUCKET_NAME, "object1"),
+            new StorageResourceId(BUCKET_NAME, "object2"));
+
+    MockHttpTransport transport =
+        mockTransport(jsonDataResponse(destinationObject), jsonDataResponse(destinationObject));
+
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    gcs.composeObjects(sources, destinationId, CreateObjectOptions.builder().build());
+
+    // First request is get (getWriteGeneration), second is compose without kmsKeyName
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(
+            getRequestString(BUCKET_NAME, destination),
+            composeRequestString(
+                BUCKET_NAME,
+                destination,
+                toIntExact(destinationObject.getGeneration()),
+                /* replaceGenerationId= */ false))
+        .inOrder();
+  }
+
+  @Test
+  public void testComposeObjects_withEmptyKmsKeyName() throws Exception {
+    String destination = "composedObject";
+    StorageResourceId destinationId = new StorageResourceId(BUCKET_NAME, destination);
+    StorageObject destinationObject = newStorageObject(BUCKET_NAME, destination);
+
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(BUCKET_NAME, "object1"),
+            new StorageResourceId(BUCKET_NAME, "object2"));
+
+    MockHttpTransport transport =
+        mockTransport(jsonDataResponse(destinationObject), jsonDataResponse(destinationObject));
+
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    // Non-null values are forwarded as-is to match the write channels.
+    gcs.composeObjects(
+        sources, destinationId, CreateObjectOptions.builder().setKmsKeyName("").build());
+
+    // First request is get (getWriteGeneration), second is compose
+    List<HttpRequest> requests = trackingRequestInitializerWithRetries.getAllRequests();
+    assertThat(requests).hasSize(2);
+    assertThat(requests.get(1).getUrl().getFirst("kmsKeyName")).isEqualTo("");
+  }
+
+  @Test
   public void testCompose_doesNotSetDeleteSourceObjects() throws Exception {
     List<String> sources = ImmutableList.of("object1", "object2");
     StorageObject storageObject = newStorageObject(BUCKET_NAME, OBJECT_NAME);
@@ -4236,12 +4508,18 @@ public class GoogleCloudStorageTest {
 
   static StorageObject newStorageObject(String bucketName, String objectName) {
     Random r = new Random();
+    // Keep the size well above the footer prefetch threshold (GoogleCloudStorageReadOptions
+    // minRangeRequestSize, 2 MiB by default): smaller objects switch the read channel to a
+    // different code path, which the mocked responses in the tests do not account for. 4 MiB
+    // leaves headroom above that threshold.
+    int minSize = 4 * 1024 * 1024;
     return new StorageObject()
         .setBucket(bucketName)
         .setName(objectName)
-        .setSize(BigInteger.valueOf(r.nextInt(Integer.MAX_VALUE)))
+        .setSize(BigInteger.valueOf(minSize + r.nextInt(Integer.MAX_VALUE - minSize)))
         .setStorageClass("standard")
-        .setGeneration((long) r.nextInt(Integer.MAX_VALUE))
+        // Generation 0 is not a valid object generation.
+        .setGeneration(1L + r.nextInt(Integer.MAX_VALUE - 1))
         .setMetageneration((long) r.nextInt(Integer.MAX_VALUE))
         .setTimeCreated(new DateTime(new Date()))
         .setUpdated(new DateTime(new Date()));

@@ -73,6 +73,7 @@ import com.google.cloud.hadoop.util.RetryHttpInitializer;
 import com.google.cloud.hadoop.util.TraceOperation;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
+import com.google.common.base.Throwables;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
@@ -83,6 +84,7 @@ import com.google.common.collect.Maps;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.io.BaseEncoding;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.storage.control.v2.CreateFolderRequest;
 import com.google.storage.control.v2.Folder;
 import com.google.storage.control.v2.FolderName;
@@ -114,6 +116,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -147,8 +150,8 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
           .setEnsureEmptyObjectsMetadataMatch(false)
           .build();
 
-  private static Cache<String, Boolean> cache =
-      CacheBuilder.newBuilder().expireAfterWrite(10, TimeUnit.MINUTES).build();
+  private final Cache<String, Boolean> hnBucketCache =
+      CacheBuilder.newBuilder().maximumSize(10_000).expireAfterWrite(10, TimeUnit.MINUTES).build();
 
   // Object field that are used in GoogleCloudStorageItemInfo
   static final String OBJECT_FIELDS =
@@ -2615,25 +2618,37 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
 
   @Override
   public boolean isHnBucket(URI src) throws IOException {
+    checkNotNull(src, "src must not be null");
     String bucketName = src.getAuthority();
-    Boolean isEnabled = cache.getIfPresent(bucketName);
+    checkArgument(!isNullOrEmpty(bucketName), "bucketName must not be null or empty");
+    Boolean isEnabled = hnBucketCache.getIfPresent(bucketName);
     if (isEnabled != null) {
       return isEnabled;
     }
+    try {
+      return hnBucketCache.get(
+          bucketName,
+          () -> {
+            Storage.Buckets.GetStorageLayout request =
+                initializeRequest(storage.buckets().getStorageLayout(bucketName), bucketName);
+            try (ITraceOperation to = TraceOperation.addToExistingTrace("getStorageLayout.HN")) {
+              BucketStorageLayout layout = request.execute();
+              BucketStorageLayout.HierarchicalNamespace hierarchicalNamespace =
+                  layout.getHierarchicalNamespace();
+              boolean result =
+                  hierarchicalNamespace != null
+                      && Boolean.TRUE.equals(hierarchicalNamespace.getEnabled());
 
-    Storage.Buckets.GetStorageLayout request =
-        initializeRequest(storage.buckets().getStorageLayout(bucketName), bucketName);
-    try (ITraceOperation to = TraceOperation.addToExistingTrace("getStorageLayout.HN")) {
-      BucketStorageLayout layout = request.execute();
-      BucketStorageLayout.HierarchicalNamespace hierarchicalNamespace =
-          layout.getHierarchicalNamespace();
-      boolean result = hierarchicalNamespace != null && hierarchicalNamespace.getEnabled();
+              logger.atFine().log("Checking if %s is HN enabled returned %s", src, result);
 
-      logger.atInfo().log("Checking if %s is HN enabled returned %s", src, result);
-
-      cache.put(bucketName, result);
-
-      return result;
+              return result;
+            }
+          });
+    } catch (ExecutionException | UncheckedExecutionException e) {
+      Throwable cause = e.getCause();
+      Throwables.throwIfInstanceOf(cause, IOException.class);
+      Throwables.throwIfUnchecked(cause);
+      throw new IOException("Failed to check if bucket is HN enabled: " + bucketName, cause);
     }
   }
 
@@ -2807,6 +2822,9 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
         destination.hasGenerationId()
             ? destination.getGenerationId()
             : getWriteGeneration(destination, /* overwrite= */ true));
+    if (options.getKmsKeyName() != null) {
+      compose.setKmsKeyName(options.getKmsKeyName());
+    }
 
     String traceName = String.format("gcs.objects.compose(size=%d)", sources.size());
     try (ITraceOperation op = TraceOperation.addToExistingTrace(traceName)) {

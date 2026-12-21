@@ -62,7 +62,11 @@ public class GoogleCloudStorageFileSystemJavaStorageNewIntegrationTest
 
     gcsfsIHelper = new GoogleCloudStorageFileSystemIntegrationHelper(gcsfs);
     gcsfsIHelper.beforeAllTests();
-    isTracingSupported = false;
+  }
+
+  @Override
+  protected boolean isTracingSupported() {
+    return false;
   }
 
   @AfterClass
@@ -73,8 +77,9 @@ public class GoogleCloudStorageFileSystemJavaStorageNewIntegrationTest
     assertThat(gcsfs.exists(new URI("gs://" + gcsfsIHelper.sharedBucketName2))).isFalse();
   }
 
-  protected GoogleCloudStorageFileSystem newGcsFs(GoogleCloudStorageFileSystemOptions gcsfsOptions)
-      throws IOException {
+  @Override
+  protected GoogleCloudStorageFileSystem createGcsFs(
+      GoogleCloudStorageFileSystemOptions gcsfsOptions) throws IOException {
     return new GoogleCloudStorageFileSystemImpl(
         options ->
             GoogleCloudStorageClientImpl.builder()

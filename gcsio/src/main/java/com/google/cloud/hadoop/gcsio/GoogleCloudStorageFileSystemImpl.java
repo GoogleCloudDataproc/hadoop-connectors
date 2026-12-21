@@ -274,7 +274,7 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     // For example, for a new `gs://bucket/c/d/f` file:
     // - files `gs://bucket/c` and `gs://bucket/c/d` should not exist
     // - directory `gs://bucket/c/d/f/` should not exist
-    if (options.isEnsureNoConflictingItems()) {
+    if (shouldEnsureNoConflictingItems(resourceId)) {
       // Asynchronously check if a directory with the same name exists.
       StorageResourceId dirId = resourceId.toDirectoryId();
       Future<Boolean> conflictingDirExist =
@@ -571,7 +571,7 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
 
     // Before creating a leaf directory we need to check if there are no conflicting files
     // with the same name as any subdirectory
-    if (options.isEnsureNoConflictingItems()) {
+    if (shouldEnsureNoConflictingItems(resourceId)) {
       checkNoFilesConflictingWithDirs(resourceId);
     }
 
@@ -604,6 +604,7 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     checkNotNull(src);
     checkNotNull(dst);
     checkArgument(!src.equals(GCS_ROOT), "Root path cannot be renamed.");
+    validateNoDotSegmentsInDestination(src, dst);
 
     // Parent of the destination path.
     URI dstParent = UriPaths.getParentPath(dst);
@@ -733,21 +734,21 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
         throw new IOException("Rename dir to self is forbidden");
       }
 
-      URI dstRelativeToSrc = src.relativize(dst);
-      // Throw if dst URI relative to src is not equal to dst,
-      // because this means that src is a parent directory of dst
-      // and src cannot be "renamed" to its subdirectory
-      if (!dstRelativeToSrc.equals(dst)) {
+      // Throw if dst is a subdirectory of src, as src cannot be renamed into its own subdirectory.
+      if (isSubdirectory(src, dst)) {
         GoogleCloudStorageEventBus.postOnException();
         throw new IOException("Rename to subdir is forbidden");
       }
 
       if (dstInfo.exists()) {
-        dst =
-            dst.equals(GCS_ROOT)
-                ? UriPaths.fromStringPathComponents(
-                    srcItemName, /* objectName= */ null, /* allowEmptyObjectName= */ true)
-                : UriPaths.toDirectory(dst.resolve(srcItemName));
+        if (dst.equals(GCS_ROOT)) {
+          validateRelativeChildPath(srcItemName, src, dst);
+          dst =
+              UriPaths.fromStringPathComponents(
+                  srcItemName, /* objectName= */ null, /* allowEmptyObjectName= */ true);
+        } else {
+          dst = UriPaths.toDirectory(resolveChildUri(dst, srcItemName, src));
+        }
       }
     } else {
       // -- src is a file
@@ -760,7 +761,7 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
           GoogleCloudStorageEventBus.postOnException();
           throw new IOException("Cannot rename because path does not exist: " + dstInfo.getPath());
         } else {
-          dst = dst.resolve(srcItemName);
+          dst = resolveChildUri(dst, srcItemName, src);
         }
       }
     }
@@ -791,8 +792,25 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     checkArgument(dst.toString().endsWith(PATH_DELIMITER), "'%s' should be a directory", dst);
 
     URI src = srcInfo.getPath();
+    StorageResourceId srcResourceId =
+        StorageResourceId.fromUriPath(src, /* allowEmptyObjectName= */ true);
+    StorageResourceId dstResourceId =
+        StorageResourceId.fromUriPath(
+            dst, /* allowEmptyObjectName= */ true, /* generationId= */ 0L);
+    checkArgument(!dstResourceId.isRoot(), "Destination directory must not be root: %s", dst);
+    validateNoDotSegmentsInDestination(src, dst);
+
     if (this.options.getCloudStorageOptions().isHnBucketRenameEnabled()
         && this.gcs.isHnBucket(src)) {
+      if (StringPaths.hasDotSegment(srcResourceId.getObjectName())) {
+        GoogleCloudStorageEventBus.postOnException();
+        logger.atWarning().log(
+            "Refusing to rename '%s' to '%s': source contains '.' or '..' path segment", src, dst);
+        throw new IOException(
+            String.format(
+                "Refusing to rename '%s' to '%s': source contains '.' or '..' path segment",
+                src, dst));
+      }
       this.gcs.renameHnFolder(src, dst);
       return;
     }
@@ -806,25 +824,15 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     // List of individual paths to rename;
     // we will try to carry out the copies in this list's order.
     List<FileInfo> srcItemInfos = listFileInfoForPrefix(src, DELETE_RENAME_LIST_OPTIONS);
+    collectItemsToRename(
+        src,
+        dst,
+        srcResourceId,
+        dstResourceId,
+        srcItemInfos,
+        srcToDstItemNames,
+        srcToDstMarkerItemNames);
 
-    // Create a list of sub-items to copy.
-    Pattern markerFilePattern = options.getMarkerFilePattern();
-    String prefix = src.toString();
-    for (FileInfo srcItemInfo : srcItemInfos) {
-      String relativeItemName = srcItemInfo.getPath().toString().substring(prefix.length());
-      URI dstItemName = dst.resolve(relativeItemName);
-      if (markerFilePattern != null && markerFilePattern.matcher(relativeItemName).matches()) {
-        srcToDstMarkerItemNames.put(srcItemInfo, dstItemName);
-      } else {
-        srcToDstItemNames.put(srcItemInfo, dstItemName);
-      }
-    }
-
-    StorageResourceId srcResourceId =
-        StorageResourceId.fromUriPath(src, /* allowEmptyObjectName= */ true);
-    StorageResourceId dstResourceId =
-        StorageResourceId.fromUriPath(
-            dst, /* allowEmptyObjectName= */ true, /* generationId= */ 0L);
     if (this.options.getCloudStorageOptions().isMoveOperationEnabled()
         && srcResourceId.getBucketName().equals(dstResourceId.getBucketName())) {
 
@@ -835,9 +843,10 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
 
       if (srcInfo.getItemInfo().isBucket()) {
         deleteBucket(Collections.singletonList(srcInfo));
-      } else {
-        // If src is a directory then srcItemInfos does not contain its own name,
-        // we delete item separately in the list.
+      } else if (!srcToDstItemNames.containsKey(srcInfo)
+          && !srcToDstMarkerItemNames.containsKey(srcInfo)) {
+        // If src is a directory then srcItemInfos normally does not contain its own name,
+        // so we delete it separately unless it was already included in the move map.
         deleteObjects(Collections.singletonList(srcInfo));
       }
       return;
@@ -853,8 +862,9 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     srcItemsToDelete.addAll(srcToDstItemNames.keySet());
     if (srcInfo.getItemInfo().isBucket()) {
       bucketsToDelete.add(srcInfo);
-    } else {
-      // If src is a directory then srcItemInfos does not contain its own name,
+    } else if (!srcToDstItemNames.containsKey(srcInfo)
+        && !srcToDstMarkerItemNames.containsKey(srcInfo)) {
+      // If src is a directory then srcItemInfos normally does not contain its own name,
       // therefore add it to the list before we delete items in the list.
       srcItemsToDelete.add(srcInfo);
     }
@@ -1284,6 +1294,47 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     }
   }
 
+  private boolean shouldEnsureNoConflictingItems(StorageResourceId resourceId) {
+    if (!options.isEnsureNoConflictingItems()) {
+      return false;
+    }
+    return !options.isSkipConflictCheckForStagingPathsEnabled()
+        || !isStagingOrSuccessPath(resourceId);
+  }
+
+  /**
+   * Returns {@code true} if {@code resourceId} is for or under a known committer staging directory
+   * ({@code _temporary}, {@code .staging}, {@code .spark-staging-*}, or {@code .hive-staging*}) or
+   * is a {@code _SUCCESS} marker file.
+   */
+  @VisibleForTesting
+  static boolean isStagingOrSuccessPath(StorageResourceId resourceId) {
+    String objectName = resourceId.getObjectName();
+    if (isNullOrEmpty(objectName)) {
+      return false;
+    }
+    if (objectName.equals("_SUCCESS") || objectName.endsWith("/_SUCCESS")) {
+      return true;
+    }
+    return hasDirectorySegment(objectName, "_temporary/")
+        || hasDirectorySegment(objectName, ".staging/")
+        || hasDirectoryPrefix(objectName, ".spark-staging-")
+        || hasDirectoryPrefix(objectName, ".hive-staging");
+  }
+
+  private static boolean hasDirectorySegment(String objectName, String segment) {
+    return objectName.startsWith(segment) || objectName.contains("/" + segment);
+  }
+
+  private static boolean hasDirectoryPrefix(String objectName, String prefix) {
+    if (objectName.startsWith(prefix)) {
+      return objectName.indexOf('/', prefix.length()) >= 0;
+    }
+    String nestedPrefix = "/" + prefix;
+    int idx = objectName.indexOf(nestedPrefix);
+    return idx >= 0 && objectName.indexOf('/', idx + nestedPrefix.length()) >= 0;
+  }
+
   private void checkNoFilesConflictingWithDirs(StorageResourceId resourceId) throws IOException {
     // Create a list of all files that can conflict with intermediate/subdirectory paths.
     // For example: gs://foo/bar/zoo/ => (gs://foo/bar, gs://foo/bar/zoo)
@@ -1376,6 +1427,124 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
             ? objectName.lastIndexOf(PATH_DELIMITER, objectName.length() - 2)
             : objectName.lastIndexOf(PATH_DELIMITER);
     return index < 0 ? objectName : objectName.substring(index + 1);
+  }
+
+  /** Returns true if {@code dst} is strictly inside directory {@code src}. */
+  private static boolean isSubdirectory(URI src, URI dst) {
+    if (dst.equals(GCS_ROOT) || src.equals(dst)) {
+      return false;
+    }
+    StorageResourceId srcId = StorageResourceId.fromUriPath(src, /* allowEmptyObjectName= */ true);
+    StorageResourceId dstId = StorageResourceId.fromUriPath(dst, /* allowEmptyObjectName= */ true);
+    if (!Objects.equals(srcId.getBucketName(), dstId.getBucketName())) {
+      return false;
+    }
+    if (srcId.isBucket()) {
+      return !dstId.isBucket();
+    }
+    if (dstId.isBucket()) {
+      return false;
+    }
+    String srcPrefix = StringPaths.toDirectoryPath(srcId.getObjectName());
+    String dstPrefix = StringPaths.toDirectoryPath(dstId.getObjectName());
+    return !srcPrefix.equals(dstPrefix) && dstPrefix.startsWith(srcPrefix);
+  }
+
+  private void collectItemsToRename(
+      URI src,
+      URI dst,
+      StorageResourceId srcResourceId,
+      StorageResourceId dstResourceId,
+      List<FileInfo> srcItemInfos,
+      Map<FileInfo, URI> srcToDstItemNames,
+      Map<FileInfo, URI> srcToDstMarkerItemNames)
+      throws IOException {
+    Pattern markerFilePattern = options.getMarkerFilePattern();
+    String srcPrefix = Strings.nullToEmpty(srcResourceId.getObjectName());
+    String dstBucket = dstResourceId.getBucketName();
+    String dstPrefix =
+        dstResourceId.isBucket() ? "" : StringPaths.toDirectoryPath(dstResourceId.getObjectName());
+    for (FileInfo srcItemInfo : srcItemInfos) {
+      String srcObjectName = srcItemInfo.getItemInfo().getObjectName();
+      if (srcObjectName == null
+          || !srcObjectName.startsWith(srcPrefix)
+          || (srcPrefix.isEmpty() && srcObjectName.isEmpty())) {
+        GoogleCloudStorageEventBus.postOnException();
+        logger.atWarning().log(
+            "Refusing to rename '%s': object name '%s' is outside source '%s'",
+            srcItemInfo.getPath(), srcObjectName, src);
+        throw new IOException(
+            String.format(
+                "Refusing to rename '%s': object name '%s' is outside source '%s'",
+                srcItemInfo.getPath(), srcObjectName, src));
+      }
+      String relativeItemName = srcObjectName.substring(srcPrefix.length());
+      URI dstItemName =
+          srcObjectName.equals(srcPrefix)
+              ? dst
+              : resolveChildUri(dstBucket, dstPrefix, dst, relativeItemName, srcItemInfo.getPath());
+      if (markerFilePattern != null && markerFilePattern.matcher(relativeItemName).matches()) {
+        srcToDstMarkerItemNames.put(srcItemInfo, dstItemName);
+      } else {
+        srcToDstItemNames.put(srcItemInfo, dstItemName);
+      }
+    }
+  }
+
+  private static void validateNoDotSegmentsInDestination(URI src, URI dst) throws IOException {
+    if (dst.equals(GCS_ROOT)) {
+      return;
+    }
+    StorageResourceId dstId = StorageResourceId.fromUriPath(dst, /* allowEmptyObjectName= */ true);
+    if (StringPaths.hasDotSegment(dstId.getObjectName())) {
+      GoogleCloudStorageEventBus.postOnException();
+      logger.atWarning().log(
+          "Refusing to rename '%s' to '%s': destination contains '.' or '..' path segment",
+          src, dst);
+      throw new IOException(
+          String.format(
+              "Refusing to rename '%s' to '%s': destination contains '.' or '..' path segment",
+              src, dst));
+    }
+  }
+
+  private static void validateRelativeChildPath(String relativePath, URI srcPath, URI dstDir)
+      throws IOException {
+    if (isNullOrEmpty(relativePath)
+        || relativePath.startsWith(PATH_DELIMITER)
+        || StringPaths.hasDotSegment(relativePath)) {
+      GoogleCloudStorageEventBus.postOnException();
+      logger.atWarning().log(
+          "Refusing to rename '%s': invalid relative path '%s' for destination '%s'",
+          srcPath, relativePath, dstDir);
+      throw new IOException(
+          String.format(
+              "Refusing to rename '%s': invalid relative path '%s' for destination '%s'",
+              srcPath, relativePath, dstDir));
+    }
+  }
+
+  /**
+   * Resolves a relative child object name under {@code dstDir} without using {@link
+   * URI#resolve(String)}, rejecting empty paths, leading slashes, and {@code .}/{@code ..} path
+   * segments to prevent path traversal outside or within {@code dstDir}.
+   */
+  private static URI resolveChildUri(URI dstDir, String relativePath, URI srcPath)
+      throws IOException {
+    StorageResourceId dstDirId =
+        StorageResourceId.fromUriPath(dstDir, /* allowEmptyObjectName= */ true);
+    checkArgument(!dstDirId.isRoot(), "Destination directory must not be root: %s", dstDir);
+    String dstPrefix =
+        dstDirId.isBucket() ? "" : StringPaths.toDirectoryPath(dstDirId.getObjectName());
+    return resolveChildUri(dstDirId.getBucketName(), dstPrefix, dstDir, relativePath, srcPath);
+  }
+
+  private static URI resolveChildUri(
+      String dstBucket, String dstPrefix, URI dstDir, String relativePath, URI srcPath)
+      throws IOException {
+    validateRelativeChildPath(relativePath, srcPath, dstDir);
+    return UriPaths.fromStringPathComponents(
+        dstBucket, dstPrefix + relativePath, /* allowEmptyObjectName= */ false);
   }
 
   private static ListObjectOptions updateListObjectOptions(

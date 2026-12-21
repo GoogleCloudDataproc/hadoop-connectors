@@ -224,6 +224,21 @@ public class GoogleHadoopFileSystemConfiguration {
           "fs.gs.create.items.conflict.check.enable",
           GoogleCloudStorageFileSystemOptions.DEFAULT.isEnsureNoConflictingItems());
 
+  /**
+   * Configuration key for skipping item conflict checks during file and directory creation when the
+   * target path is for or under a committer staging directory ({@code _temporary}, {@code
+   * .staging}, {@code .spark-staging-*}, {@code .hive-staging*}) or is a {@code _SUCCESS} marker
+   * file. Note that this also skips conflict checks for ancestor path segments above the staging
+   * directory (including the output path and its parents). Effective only when {@link
+   * #GCS_CREATE_ITEMS_CONFLICT_CHECK_ENABLE} is {@code true}.
+   */
+  public static final HadoopConfigurationProperty<Boolean>
+      GCS_CREATE_ITEMS_CONFLICT_CHECK_STAGING_SKIP_ENABLE =
+          new HadoopConfigurationProperty<>(
+              "fs.gs.create.items.conflict.check.staging.skip.enable",
+              GoogleCloudStorageFileSystemOptions.DEFAULT
+                  .isSkipConflictCheckForStagingPathsEnabled());
+
   /** Configuration key for customizing glob search algorithm. */
   public static final HadoopConfigurationProperty<GlobAlgorithm> GCS_GLOB_ALGORITHM =
       new HadoopConfigurationProperty<>("fs.gs.glob.algorithm", GlobAlgorithm.CONCURRENT);
@@ -672,6 +687,7 @@ public class GoogleHadoopFileSystemConfiguration {
   /** Configuration key for enabling GCS Analytics Core write path. */
   public static final HadoopConfigurationProperty<Boolean> GCS_ANALYTICS_CORE_WRITE_ENABLE =
       new HadoopConfigurationProperty<>("fs.gs.analytics.core.write.enable", false);
+
   /**
    * Configuration key to delete intermediate temporary source objects during compose operations in
    * Hadoop stream writes (e.g. workflows calling {@code hsync()}), bypassing soft-delete retention.
@@ -690,6 +706,8 @@ public class GoogleHadoopFileSystemConfiguration {
         .setCloudStorageOptions(getGcsOptionsBuilder(config).build())
         .setEnsureNoConflictingItems(
             GCS_CREATE_ITEMS_CONFLICT_CHECK_ENABLE.get(config, config::getBoolean))
+        .setSkipConflictCheckForStagingPathsEnabled(
+            GCS_CREATE_ITEMS_CONFLICT_CHECK_STAGING_SKIP_ENABLE.get(config, config::getBoolean))
         .setMarkerFilePattern(GCS_MARKER_FILE_PATTERN.get(config, config::get))
         .setPerformanceCacheEnabled(GCS_PERFORMANCE_CACHE_ENABLE.get(config, config::getBoolean))
         .setPerformanceCacheOptions(getPerformanceCachingOptions(config))
@@ -703,14 +721,7 @@ public class GoogleHadoopFileSystemConfiguration {
   static VectoredReadOptions.Builder getVectoredReadOptionBuilder(Configuration config) {
     int readThreads = GCS_VECTORED_READ_THREADS.get(config, config::getInt);
     if (config.get(GCS_VECTORED_READ_THREADS.getKey()) == null) {
-      int availableCores = Runtime.getRuntime().availableProcessors();
-
-      // Multiplier of 2x for a safe balance of high throughput and stability
-      int calculatedThreads = availableCores * 2;
-
-      // Floor of 16: Hides network latency on small containers
-      // Ceiling of 128: Prevents connection/memory thrashing on massive VMs.
-      readThreads = Math.max(16, Math.min(128, calculatedThreads));
+      readThreads = defaultVectoredReadThreadCount(Runtime.getRuntime().availableProcessors());
     }
     logger.atInfo().log("Using %d threads for vectored reads", readThreads);
     return VectoredReadOptions.builder()
@@ -719,6 +730,15 @@ public class GoogleHadoopFileSystemConfiguration {
         .setMergeRangeMaxSize(
             toIntExact(GCS_VECTORED_READ_MERGED_RANGE_MAX_SIZE.get(config, config::getLongBytes)))
         .setReadThreads(readThreads);
+  }
+
+  /**
+   * Computes the default read thread count from host CPU count, clamped to {@code [16, 128]}. A 2x
+   * multiplier balances latency hiding on small workers with bounded memory and connection overhead
+   * on large VMs.
+   */
+  static int defaultVectoredReadThreadCount(int availableProcessors) {
+    return Math.max(16, Math.min(128, availableProcessors * 2));
   }
 
   @VisibleForTesting
