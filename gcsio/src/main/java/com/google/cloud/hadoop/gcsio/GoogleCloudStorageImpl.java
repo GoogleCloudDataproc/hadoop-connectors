@@ -2115,8 +2115,14 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
 
   public static GoogleCloudStorageItemInfo createItemInfoForStorageObject(StorageObject object) {
     checkNotNull(object, "object must not be null");
-    checkArgument(!isNullOrEmpty(object.getBucket()), "object must have a bucket: %s", object);
-    checkArgument(!isNullOrEmpty(object.getName()), "object must have a name: %s", object);
+    checkArgument(
+        !isNullOrEmpty(object.getBucket()),
+        "object must have a bucket, object name: %s",
+        object.getName());
+    checkArgument(
+        !isNullOrEmpty(object.getName()),
+        "object must have a name, object bucket: %s",
+        object.getBucket());
     return createItemInfoForStorageObject(
         new StorageResourceId(object.getBucket(), object.getName()), object);
   }
@@ -2362,9 +2368,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
             new JsonBatchCallback<>() {
               @Override
               public void onSuccess(StorageObject obj, HttpHeaders responseHeaders) {
-                logger.atFiner().log(
-                    "updateItems: Successfully updated object '%s' for resourceId '%s'",
-                    obj, resourceId);
+                logger.atFiner().log("updateItems: Successfully updated object '%s'", resourceId);
                 resultItemInfos.put(resourceId, createItemInfoForStorageObject(resourceId, obj));
               }
 

@@ -1,6 +1,10 @@
 # Release Notes
 
 ## Next
+1. Stop printing the whole object in the `updateItems` debug log and in the "object must have a
+   bucket/name" error messages. For objects with a customer-supplied encryption key these
+   messages included the key hash.
+
 1. Update `HttpTransportFactory` to scope HTTP proxy credentials per transport via
    `HttpURLConnection.setAuthenticator` instead of mutating the JVM-wide default `Authenticator`.
    Setting `com.google.api.client.should_use_proxy` now drops configured proxy credentials even

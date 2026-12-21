@@ -82,6 +82,7 @@ import com.google.cloud.hadoop.util.RetryHttpInitializerOptions;
 import com.google.cloud.hadoop.util.testing.FakeCredentials;
 import com.google.cloud.hadoop.util.testing.MockHttpTransportHelper.ErrorResponses;
 import com.google.cloud.hadoop.util.testing.ThrowingInputStream;
+import com.google.cloud.hadoop.util.testing.logging.AssertingHandler;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -118,6 +119,8 @@ import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.zip.GZIPOutputStream;
 import javax.net.ssl.SSLException;
 import org.junit.After;
@@ -140,6 +143,7 @@ public class GoogleCloudStorageTest {
       new StorageResourceId(BUCKET_NAME, OBJECT_NAME);
 
   private static final int STATUS_CODE_RESUME_INCOMPLETE = 308;
+  private static final String FAKE_KEY_SHA256 = "fake-key-sha256";
 
   private static final ImmutableList<String[]> ILLEGAL_OBJECTS =
       ImmutableList.copyOf(
@@ -3951,6 +3955,56 @@ public class GoogleCloudStorageTest {
         .inOrder();
   }
 
+  @Test
+  public void updateItems_doesNotLogCustomerEncryptionKeyHash() throws IOException {
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(
+            GCS_OPTIONS,
+            mockTransport(jsonDataResponse(newStorageObjectWithCustomerEncryption())),
+            trackingRequestInitializerWithRetries);
+    Logger gcsLogger = Logger.getLogger(GoogleCloudStorageImpl.class.getName());
+    Level previousLevel = gcsLogger.getLevel();
+    AssertingHandler logHandler = new AssertingHandler();
+    logHandler.setLevel(Level.FINER);
+    gcsLogger.addHandler(logHandler);
+    gcsLogger.setLevel(Level.FINER);
+
+    try {
+      gcs.updateItems(
+          ImmutableList.of(
+              new UpdatableItemInfo(RESOURCE_ID, ImmutableMap.of("key", new byte[0]))));
+    } finally {
+      gcsLogger.removeHandler(logHandler);
+      gcsLogger.setLevel(previousLevel);
+    }
+
+    String logs = String.join("\n", logHandler.getFormattedLogRecords());
+    assertThat(logs).contains("updateItems: Successfully updated object '" + RESOURCE_ID + "'");
+    assertThat(logs).doesNotContain(FAKE_KEY_SHA256);
+  }
+
+  @Test
+  public void createItemInfoForStorageObject_withoutBucket_doesNotPrintObject() {
+    StorageObject object = newStorageObjectWithCustomerEncryption().setBucket(null);
+
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> createItemInfoForStorageObject(object));
+
+    assertThat(e).hasMessageThat().contains(OBJECT_NAME);
+    assertThat(e).hasMessageThat().doesNotContain(FAKE_KEY_SHA256);
+  }
+
+  @Test
+  public void createItemInfoForStorageObject_withoutName_doesNotPrintObject() {
+    StorageObject object = newStorageObjectWithCustomerEncryption().setName(null);
+
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> createItemInfoForStorageObject(object));
+
+    assertThat(e).hasMessageThat().contains(BUCKET_NAME);
+    assertThat(e).hasMessageThat().doesNotContain(FAKE_KEY_SHA256);
+  }
+
   /** Test for GoogleCloudStorage.close(0). */
   @Test
   public void testClose() throws IOException {
@@ -4523,6 +4577,14 @@ public class GoogleCloudStorageTest {
         .setMetageneration((long) r.nextInt(Integer.MAX_VALUE))
         .setTimeCreated(new DateTime(new Date()))
         .setUpdated(new DateTime(new Date()));
+  }
+
+  private static StorageObject newStorageObjectWithCustomerEncryption() {
+    return newStorageObject(BUCKET_NAME, OBJECT_NAME)
+        .setCustomerEncryption(
+            new StorageObject.CustomerEncryption()
+                .setEncryptionAlgorithm("AES256")
+                .setKeySha256(FAKE_KEY_SHA256));
   }
 
   private static byte[] gzip(byte[] testData) throws IOException {
