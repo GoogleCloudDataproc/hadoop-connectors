@@ -28,14 +28,18 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions.Protocol;
+import com.google.cloud.gcs.analyticscore.client.GcsFileInfo;
+import com.google.cloud.gcs.analyticscore.client.GcsFileSystem;
 import com.google.cloud.gcs.analyticscore.client.GcsRetryOptions;
 import com.google.cloud.gcs.analyticscore.client.auth.AuthType;
+import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageInputStream;
 import com.google.cloud.hadoop.fs.gcs.auth.AbstractDelegationTokenBinding;
 import com.google.cloud.hadoop.fs.gcs.auth.TestDelegationTokenBindingImpl;
 import com.google.cloud.hadoop.gcsio.FileInfo;
@@ -1475,6 +1479,318 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
     @Override
     public Configuration getConf() {
       return config;
+    }
+  }
+
+  @Test
+  public void initialize_analyticsCoreReadEnabledAndLazyInitDisabled_defersLegacyGcsFsUntilNeeded()
+      throws Exception {
+    Configuration config = new Configuration();
+    config.setEnum("fs.gs.auth.type", AuthenticationType.UNAUTHENTICATED);
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.setBoolean("fs.gs.lazy.init.enable", false);
+
+    AtomicInteger createGcsFsCalls = new AtomicInteger();
+    GoogleCloudStorageFileSystem spyMemoryGcsFs =
+        spy(
+            new GoogleCloudStorageFileSystemImpl(
+                InMemoryGoogleCloudStorage::new,
+                GoogleCloudStorageFileSystemOptions.builder()
+                    .setCloudStorageOptions(getInMemoryGoogleCloudStorageOptions())
+                    .build()));
+    GoogleCloudStorageInputStream mockAnalyticsInputStream =
+        mock(GoogleCloudStorageInputStream.class);
+
+    GoogleHadoopFileSystem fs =
+        new GoogleHadoopFileSystem() {
+          @Override
+          GoogleCloudStorageFileSystem createGcsFs(Configuration cfg) {
+            createGcsFsCalls.incrementAndGet();
+            return spyMemoryGcsFs;
+          }
+
+          @Override
+          GoogleCloudStorageInputStream createAnalyticsCoreInputStream(GcsFileInfo gcsFileInfo) {
+            return mockAnalyticsInputStream;
+          }
+        };
+
+    fs.initialize(new URI("gs://test-bucket/"), config);
+
+    assertThat(createGcsFsCalls.get()).isEqualTo(0);
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+    assertThat(fs.isClosed()).isFalse();
+    assertThat(createGcsFsCalls.get()).isEqualTo(0);
+    assertThat(fs.getAnalyticsCoreGcsFs()).isNotNull();
+    assertThat(fs.getIOStatistics()).isNotNull();
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+    assertThat(
+            fs.hasPathCapability(
+                new Path("gs://test-bucket/file"), "fs.gs.capability.open.with.status"))
+        .isTrue();
+    assertThat(createGcsFsCalls.get()).isEqualTo(0);
+
+    FileInfo fileInfo =
+        FileInfo.fromItemInfo(
+            GoogleCloudStorageItemInfo.createObject(
+                new StorageResourceId("test-bucket", "test-file", /* generationId= */ 1L),
+                /* creationTime= */ 0L,
+                /* modificationTime= */ 0L,
+                /* size= */ 100L,
+                "text/plain",
+                /* contentEncoding= */ null,
+                /* metadata= */ ImmutableMap.of(),
+                /* contentGeneration= */ 1L,
+                /* metaGeneration= */ 1L,
+                /* verificationAttributes= */ null));
+    GoogleHadoopFileStatus ghfsStatus =
+        new GoogleHadoopFileStatus(
+            fileInfo,
+            new Path("gs://test-bucket/test-file"),
+            1,
+            64 * 1024 * 1024L,
+            FsPermission.getFileDefault(),
+            "owner");
+    try (FSDataInputStream in =
+        fs.openFile(new Path("gs://test-bucket/test-file"))
+            .withFileStatus(ghfsStatus)
+            .build()
+            .get()) {
+      assertThat(in).isNotNull();
+    }
+    assertThat(createGcsFsCalls.get()).isEqualTo(0);
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+
+    fs.close();
+    assertThat(createGcsFsCalls.get()).isEqualTo(0);
+    assertThat(fs.isClosed()).isTrue();
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+    assertThat(fs.getAnalyticsCoreGcsFs()).isNull();
+    verify(spyMemoryGcsFs, times(0)).close();
+
+    // Closing a second time without ever initializing gcsFs remains a safe no-op.
+    fs.close();
+    assertThat(fs.isClosed()).isTrue();
+  }
+
+  @Test
+  public void initialize_analyticsCoreWriteEnabledAndLazyInitDisabled_defersLegacyGcsFs()
+      throws Exception {
+    Configuration config = new Configuration();
+    config.setEnum("fs.gs.auth.type", AuthenticationType.UNAUTHENTICATED);
+    config.setBoolean("fs.gs.analytics.core.enable", false);
+    config.setBoolean("fs.gs.analytics.core.write.enable", true);
+    config.setBoolean("fs.gs.lazy.init.enable", false);
+
+    AtomicInteger createGcsFsCalls = new AtomicInteger();
+    GoogleHadoopFileSystem fs =
+        new GoogleHadoopFileSystem() {
+          @Override
+          GoogleCloudStorageFileSystem createGcsFs(Configuration cfg) {
+            createGcsFsCalls.incrementAndGet();
+            throw new AssertionError("Legacy gcsFs should not be initialized eagerly");
+          }
+        };
+
+    fs.initialize(new URI("gs://test-bucket/"), config);
+
+    assertThat(createGcsFsCalls.get()).isEqualTo(0);
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+    assertThat(fs.isClosed()).isFalse();
+    assertThat(fs.getAnalyticsCoreGcsFs()).isNotNull();
+
+    fs.close();
+    assertThat(createGcsFsCalls.get()).isEqualTo(0);
+    assertThat(fs.isClosed()).isTrue();
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+    assertThat(fs.getAnalyticsCoreGcsFs()).isNull();
+  }
+
+  @Test
+  public void getGcsFs_afterDeferredInitWithAnalyticsCoreEnabled_initializesOnceAndClosesCleanly()
+      throws Exception {
+    Configuration config = new Configuration();
+    config.setEnum("fs.gs.auth.type", AuthenticationType.UNAUTHENTICATED);
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.setBoolean("fs.gs.lazy.init.enable", false);
+
+    AtomicInteger createGcsFsCalls = new AtomicInteger();
+    GoogleCloudStorageFileSystem spyMemoryGcsFs =
+        spy(
+            new GoogleCloudStorageFileSystemImpl(
+                InMemoryGoogleCloudStorage::new,
+                GoogleCloudStorageFileSystemOptions.builder()
+                    .setCloudStorageOptions(getInMemoryGoogleCloudStorageOptions())
+                    .build()));
+    GoogleHadoopFileSystem fs =
+        new GoogleHadoopFileSystem() {
+          @Override
+          GoogleCloudStorageFileSystem createGcsFs(Configuration cfg) {
+            createGcsFsCalls.incrementAndGet();
+            return spyMemoryGcsFs;
+          }
+        };
+
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    assertThat(createGcsFsCalls.get()).isEqualTo(0);
+
+    assertThat(fs.mkdirs(new Path("gs://test-bucket/"))).isTrue();
+    assertThat(fs.listStatus(new Path("gs://test-bucket/"))).isEmpty();
+    assertThat(createGcsFsCalls.get()).isEqualTo(1);
+    assertThat(fs.isGcsFsInitialized()).isTrue();
+    assertThat(fs.isClosed()).isFalse();
+    assertThat(fs.getGcsFs()).isSameInstanceAs(spyMemoryGcsFs);
+    assertThat(createGcsFsCalls.get()).isEqualTo(1);
+    assertThat(fs.getIOStatistics()).isNotNull();
+
+    fs.close();
+    verify(spyMemoryGcsFs, times(1)).close();
+    assertThat(fs.isClosed()).isTrue();
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+    assertThat(fs.getAnalyticsCoreGcsFs()).isNull();
+  }
+
+  @Test
+  public void initialize_analyticsCoreDisabledAndLazyInitDisabled_initializesLegacyGcsFsEagerly()
+      throws Exception {
+    Configuration config = new Configuration();
+    config.setEnum("fs.gs.auth.type", AuthenticationType.UNAUTHENTICATED);
+    config.setBoolean("fs.gs.analytics.core.enable", false);
+    config.setBoolean("fs.gs.analytics.core.write.enable", false);
+    config.setBoolean("fs.gs.lazy.init.enable", false);
+
+    AtomicInteger createGcsFsCalls = new AtomicInteger();
+    GoogleCloudStorageFileSystem spyMemoryGcsFs =
+        spy(
+            new GoogleCloudStorageFileSystemImpl(
+                InMemoryGoogleCloudStorage::new,
+                GoogleCloudStorageFileSystemOptions.builder()
+                    .setCloudStorageOptions(getInMemoryGoogleCloudStorageOptions())
+                    .build()));
+    GoogleHadoopFileSystem fs =
+        new GoogleHadoopFileSystem() {
+          @Override
+          GoogleCloudStorageFileSystem createGcsFs(Configuration cfg) {
+            createGcsFsCalls.incrementAndGet();
+            return spyMemoryGcsFs;
+          }
+        };
+
+    fs.initialize(new URI("gs://test-bucket/"), config);
+
+    assertThat(createGcsFsCalls.get()).isEqualTo(1);
+    assertThat(fs.isGcsFsInitialized()).isTrue();
+    assertThat(fs.isClosed()).isFalse();
+
+    fs.close();
+    verify(spyMemoryGcsFs, times(1)).close();
+    assertThat(fs.isClosed()).isTrue();
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+  }
+
+  @Test
+  public void close_whenLegacyGcsFsCloseThrows_stillClosesAnalyticsCoreAndClearsState()
+      throws Exception {
+    Configuration config = new Configuration();
+    config.setEnum("fs.gs.auth.type", AuthenticationType.UNAUTHENTICATED);
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.setBoolean("fs.gs.lazy.init.enable", false);
+
+    GoogleCloudStorageFileSystem mockMemoryGcsFs = mock(GoogleCloudStorageFileSystem.class);
+    doThrow(new RuntimeException("close boom")).when(mockMemoryGcsFs).close();
+    GoogleHadoopFileSystem fs =
+        new GoogleHadoopFileSystem() {
+          @Override
+          GoogleCloudStorageFileSystem createGcsFs(Configuration cfg) {
+            return mockMemoryGcsFs;
+          }
+        };
+
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    assertThat(fs.getGcsFs()).isSameInstanceAs(mockMemoryGcsFs);
+    assertThat(fs.isGcsFsInitialized()).isTrue();
+    assertThat(fs.getAnalyticsCoreGcsFs()).isNotNull();
+
+    assertThrows(RuntimeException.class, fs::close);
+    assertThat(fs.isClosed()).isTrue();
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+    assertThat(fs.getAnalyticsCoreGcsFs()).isNull();
+  }
+
+  @Test
+  public void close_whenAnalyticsCoreCloseThrows_stillClearsState() throws Exception {
+    Configuration config = new Configuration();
+    config.setEnum("fs.gs.auth.type", AuthenticationType.UNAUTHENTICATED);
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.setBoolean("fs.gs.lazy.init.enable", false);
+
+    GcsFileSystem mockAcFs = mock(GcsFileSystem.class);
+    doThrow(new IOException("ac close boom")).when(mockAcFs).close();
+    GoogleHadoopFileSystem fs =
+        new GoogleHadoopFileSystem() {
+          @Override
+          GcsFileSystem createAnalyticsGcsFs(Configuration cfg) {
+            return mockAcFs;
+          }
+        };
+
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    assertThat(fs.getAnalyticsCoreGcsFs()).isSameInstanceAs(mockAcFs);
+
+    fs.close();
+    verify(mockAcFs, times(1)).close();
+    assertThat(fs.isClosed()).isTrue();
+    assertThat(fs.isGcsFsInitialized()).isFalse();
+    assertThat(fs.getAnalyticsCoreGcsFs()).isNull();
+  }
+
+  @Test
+  public void isClosed_whenGcsFsSupplierReturnsNullAfterInit_returnsTrue() throws Exception {
+    Configuration config = new Configuration();
+    config.setEnum("fs.gs.auth.type", AuthenticationType.UNAUTHENTICATED);
+    config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.setBoolean("fs.gs.lazy.init.enable", false);
+
+    GoogleHadoopFileSystem fs =
+        new GoogleHadoopFileSystem() {
+          @Override
+          GoogleCloudStorageFileSystem createGcsFs(Configuration cfg) {
+            return null;
+          }
+        };
+
+    fs.initialize(new URI("gs://test-bucket/"), config);
+    assertThat(fs.isClosed()).isFalse();
+    assertThat(fs.getGcsFs()).isNull();
+    assertThat(fs.isGcsFsInitialized()).isTrue();
+    assertThat(fs.isClosed()).isTrue();
+  }
+
+  @Test
+  public void getGcsFs_afterDeferredInitWithRealClients_initializesOnDemandAndClosesCleanly()
+      throws Exception {
+    for (boolean bidiEnabled : new boolean[] {false, true}) {
+      Configuration config = accessTokenProviderConfig(TestingAccessTokenProvider.class);
+      config.setBoolean("fs.gs.analytics.core.enable", true);
+      config.setBoolean("fs.gs.analytics.core.write.enable", bidiEnabled);
+      config.setBoolean("fs.gs.lazy.init.enable", false);
+      config.setEnum(GCS_CLIENT_TYPE.getKey(), ClientType.STORAGE_CLIENT);
+      config.setBoolean("fs.gs.bidi.enable", bidiEnabled);
+      GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+
+      fs.initialize(new URI("gs://test-bucket/"), config);
+      assertThat(fs.isGcsFsInitialized()).isFalse();
+      assertThat(fs.isClosed()).isFalse();
+
+      GoogleCloudStorageFileSystem gcsFs = fs.getGcsFs();
+      assertThat(gcsFs).isNotNull();
+      assertThat(fs.isGcsFsInitialized()).isTrue();
+      assertThat(fs.getGcsFs()).isSameInstanceAs(gcsFs);
+      assertThat(fs.getIOStatistics()).isNotNull();
+
+      fs.close();
+      assertThat(fs.isClosed()).isTrue();
+      assertThat(fs.isGcsFsInitialized()).isFalse();
     }
   }
 }
