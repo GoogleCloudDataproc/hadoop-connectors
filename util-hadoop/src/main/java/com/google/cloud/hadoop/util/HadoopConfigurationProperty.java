@@ -24,6 +24,7 @@ import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.flogger.LazyArgs;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.time.Duration;
@@ -31,6 +32,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.regex.Pattern;
 import org.apache.hadoop.conf.Configuration;
 
 /** Hadoop configuration property */
@@ -40,6 +42,10 @@ public class HadoopConfigurationProperty<T> {
 
   private static final Joiner COMMA_JOINER = Joiner.on(',');
   private static final Splitter COMMA_SPLITTER = Splitter.on(',');
+
+  // The user info of a "scheme://user:password@host" URL or of a "user:password@host:port" address.
+  private static final Pattern USER_INFO_PATTERN =
+      Pattern.compile("^(\\s*)(?:([A-Za-z][A-Za-z0-9+.-]*://).*@|[^@]*:.*@)");
 
   private final String key;
   private final List<String> deprecatedKeys;
@@ -120,9 +126,11 @@ public class HadoopConfigurationProperty<T> {
     String lookupKey =
         getLookupKey(config, key, deprecatedKeys, (c, k) -> !c.getPropsWithPrefix(k).isEmpty());
     Map<String, String> propsWithPrefix = config.getPropsWithPrefix(lookupKey);
-    return logProperty(
-        lookupKey,
-        propsWithPrefix.isEmpty() ? (Map<String, String>) defaultValue : propsWithPrefix);
+    Map<String, String> value =
+        propsWithPrefix.isEmpty() ? (Map<String, String>) defaultValue : propsWithPrefix;
+    // The values can be secrets, for example HTTP header values.
+    logger.atFine().log("%s = %s", lookupKey, value.keySet());
+    return value;
   }
 
   private String getLookupKey(
@@ -149,7 +157,13 @@ public class HadoopConfigurationProperty<T> {
   }
 
   private static <S> S logProperty(String key, S value) {
-    logger.atFine().log("%s = %s", key, value);
+    logger.atFine().log("%s = %s", key, LazyArgs.lazy(() -> withoutUserInfo(value)));
     return value;
+  }
+
+  private static Object withoutUserInfo(Object value) {
+    return value instanceof String
+        ? USER_INFO_PATTERN.matcher((String) value).replaceFirst("$1$2<redacted>@")
+        : value;
   }
 }

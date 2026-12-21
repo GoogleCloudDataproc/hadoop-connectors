@@ -26,6 +26,7 @@ import com.google.cloud.hadoop.util.RedactedString;
 import com.google.cloud.hadoop.util.RequesterPaysOptions;
 import com.google.cloud.hadoop.util.RetryHttpInitializerOptions;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Maps;
 import java.time.Duration;
 import java.util.Map;
 import javax.annotation.Nullable;
@@ -182,6 +183,13 @@ public abstract class GoogleCloudStorageOptions {
 
   public void throwIfNotValid() {
     checkArgument(!isNullOrEmpty(getAppName()), "appName must not be null or empty");
+  }
+
+  /** Returns a copy to print in logs: the values of the HTTP request headers can be secrets. */
+  GoogleCloudStorageOptions withRedactedHttpRequestHeaders() {
+    return toBuilder()
+        .setHttpRequestHeaders(Maps.transformValues(getHttpRequestHeaders(), value -> "<redacted>"))
+        .build();
   }
 
   /** Mutable builder for the {@link GoogleCloudStorageOptions} class. */

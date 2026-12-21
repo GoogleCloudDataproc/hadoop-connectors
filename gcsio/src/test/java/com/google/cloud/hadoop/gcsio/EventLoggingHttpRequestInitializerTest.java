@@ -33,6 +33,7 @@ import com.google.api.client.http.HttpResponse;
 import com.google.api.client.testing.http.MockLowLevelHttpResponse;
 import com.google.cloud.hadoop.util.LoggingUrlRedactor;
 import com.google.cloud.hadoop.util.testing.MockHttpTransportHelper;
+import com.google.common.collect.ImmutableSet;
 import com.google.gson.Gson;
 import java.io.IOException;
 import java.util.Arrays;
@@ -123,6 +124,25 @@ public class EventLoggingHttpRequestInitializerTest {
     assertThat(responseHeadersObj).isInstanceOf(Map.class);
     Map<?, ?> responseHeadersMap = (Map<?, ?>) responseHeadersObj;
     assertThat(responseHeadersMap.get("custom-response-header")).isNotNull();
+  }
+
+  @Test
+  public void testTracingUserHeadersFiltered() throws IOException {
+    HttpRequest httpRequest =
+        getHttpRequestWithResponse(MockHttpTransportHelper.emptyResponse(200))
+            .setHeaders(
+                new HttpHeaders()
+                    .set("X-Fake-Token", "fake-header-value")
+                    .set("custom-request-header", "requestValue"));
+    new EventLoggingHttpRequestInitializer(ImmutableSet.of("x-fake-TOKEN")).initialize(httpRequest);
+
+    httpRequest.execute();
+
+    assertingHandler.assertLogCount(1);
+    Map<?, ?> requestHeaders =
+        (Map<?, ?>) assertingHandler.getLogRecordAtIndex(0).get("request_headers");
+    assertThat(requestHeaders).containsKey("custom-request-header");
+    assertThat(requestHeaders).doesNotContainKey("x-fake-token");
   }
 
   @Test

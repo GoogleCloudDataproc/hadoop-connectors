@@ -1,6 +1,11 @@
 # Release Notes
 
 ## Next
+1. Keep secrets out of debug and trace logs: configuration reads log only the names of
+   `fs.gs.storage.http.headers.*` and hide the user info of URL and proxy address values, logged
+   storage options hide HTTP header values, and the request trace log (`fs.gs.tracelog.enable`)
+   omits headers set through `fs.gs.storage.http.headers.*`.
+
 1. Replace resumable upload IDs in the exceptions of the gRPC write channels, and in logged
    exception messages, with the digest that the trace log prints for the same upload.
 

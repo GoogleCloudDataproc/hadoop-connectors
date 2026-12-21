@@ -82,6 +82,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.flogger.LazyArgs;
 import com.google.common.io.BaseEncoding;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.common.util.concurrent.UncheckedExecutionException;
@@ -320,7 +321,8 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
       @Nullable Function<List<AccessBoundary>, String> downscopedAccessTokenFn,
       @Nullable FeatureHeaderGenerator featureHeaderGenerator)
       throws IOException {
-    logger.atFiner().log("GCS(options: %s)", options);
+    logger.atFiner().log(
+        "GCS(options: %s)", LazyArgs.lazy(() -> options.withRedactedHttpRequestHeaders()));
 
     checkNotNull(options, "options must not be null").throwIfNotValid();
 
@@ -355,7 +357,7 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
             ? new ChainingHttpRequestInitializer(
                 httpStatistics,
                 finalHttpRequestInitializer,
-                new EventLoggingHttpRequestInitializer())
+                new EventLoggingHttpRequestInitializer(options.getHttpRequestHeaders().keySet()))
             : new ChainingHttpRequestInitializer(httpStatistics, finalHttpRequestInitializer);
 
     this.downscopedAccessTokenFn = downscopedAccessTokenFn;

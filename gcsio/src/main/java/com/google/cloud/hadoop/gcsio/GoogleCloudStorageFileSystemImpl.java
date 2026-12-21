@@ -44,6 +44,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.flogger.LazyArgs;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -173,7 +174,9 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
   public GoogleCloudStorageFileSystemImpl(
       Credentials credentials, GoogleCloudStorageFileSystemOptions options) throws IOException {
     this(createCloudStorage(options, credentials, /* downscopedAccessTokenFn= */ null), options);
-    logger.atFiner().log("GoogleCloudStorageFileSystem(options: %s)", options);
+    logger.atFiner().log(
+        "GoogleCloudStorageFileSystem(options: %s)",
+        LazyArgs.lazy(options::withRedactedHttpRequestHeaders));
   }
 
   /**
@@ -190,7 +193,9 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
       GoogleCloudStorageFileSystemOptions options)
       throws IOException {
     this(createCloudStorage(options, credentials, downscopedAccessTokenFn), options);
-    logger.atFiner().log("GoogleCloudStorageFileSystem(options: %s)", options);
+    logger.atFiner().log(
+        "GoogleCloudStorageFileSystem(options: %s)",
+        LazyArgs.lazy(options::withRedactedHttpRequestHeaders));
   }
 
   /**

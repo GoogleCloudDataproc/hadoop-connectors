@@ -37,13 +37,20 @@ import com.google.cloud.hadoop.util.AsyncWriteChannelOptions;
 import com.google.cloud.hadoop.util.AsyncWriteChannelOptions.PartFileCleanupType;
 import com.google.cloud.hadoop.util.AsyncWriteChannelOptions.PipeType;
 import com.google.cloud.hadoop.util.AsyncWriteChannelOptions.UploadType;
+import com.google.cloud.hadoop.util.HadoopConfigurationProperty;
 import com.google.cloud.hadoop.util.RequesterPaysOptions.RequesterPaysMode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.apache.hadoop.conf.Configuration;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -149,6 +156,47 @@ public class GoogleHadoopFileSystemConfigurationTest {
           put("fs.gs.operation.compose.delete-source.enable", false);
         }
       };
+
+  @Test
+  public void getGcsFsOptionsBuilder_logsConfigurationWithoutSecrets() {
+    Configuration config = new Configuration();
+    config.set("fs.gs.storage.http.headers.x-fake-token", "fake-header-value");
+    config.set("fs.gs.proxy.address", "fake-user:fake-password@proxy-host:8080");
+    config.set("fs.gs.storage.root.url", "https://fake-user:fake-password@storage-host:8443/");
+    Logger configLogger = Logger.getLogger(HadoopConfigurationProperty.class.getName());
+    Level previousLevel = configLogger.getLevel();
+    List<String> logs = new ArrayList<>();
+    Handler logHandler =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            logs.add(record.getMessage());
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    configLogger.addHandler(logHandler);
+    configLogger.setLevel(Level.FINE);
+
+    try {
+      GoogleHadoopFileSystemConfiguration.getGcsFsOptionsBuilder(config);
+    } finally {
+      configLogger.removeHandler(logHandler);
+      configLogger.setLevel(previousLevel);
+    }
+
+    assertThat(logs)
+        .containsAtLeast(
+            "fs.gs.storage.http.headers. = [x-fake-token]",
+            "fs.gs.proxy.address = <redacted>@proxy-host:8080",
+            "fs.gs.storage.root.url = https://<redacted>@storage-host:8443/");
+    assertThat(String.join("\n", logs)).doesNotContain("fake-header-value");
+    assertThat(String.join("\n", logs)).doesNotContain("fake-password");
+  }
 
   @Test
   public void proxyProperties_throwsException_whenMissingProxyAddress() {

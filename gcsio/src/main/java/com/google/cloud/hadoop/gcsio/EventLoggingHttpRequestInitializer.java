@@ -124,6 +124,24 @@ public class EventLoggingHttpRequestInitializer implements HttpRequestInitialize
   private final ConcurrentMap<HttpRequest, HttpRequestResponseTimeTracker> requestTracker =
       new MapMaker().weakKeys().makeMap();
 
+  private final ImmutableSet<String> redactedRequestHeaders;
+
+  public EventLoggingHttpRequestInitializer() {
+    this(ImmutableSet.of());
+  }
+
+  /**
+   * @param userRequestHeaders names of the request headers set by the user. Their values can be
+   *     secrets, so these headers are not logged.
+   */
+  public EventLoggingHttpRequestInitializer(Set<String> userRequestHeaders) {
+    this.redactedRequestHeaders =
+        Stream.concat(
+                REDACTED_REQUEST_HEADERS.stream(),
+                userRequestHeaders.stream().map(header -> header.toLowerCase(Locale.US)))
+            .collect(toImmutableSet());
+  }
+
   @Override
   public void initialize(HttpRequest request) throws IOException {
     request.setInterceptor(
@@ -142,7 +160,7 @@ public class EventLoggingHttpRequestInitializer implements HttpRequestInitialize
     Map<String, Object> jsonMap = new HashMap<>();
     jsonMap.put("request_method", request.getRequestMethod());
     jsonMap.put("request_url", LoggingUrlRedactor.redactUrl(request.getUrl()));
-    jsonMap.put("request_headers", filterMap(request.getHeaders(), REDACTED_REQUEST_HEADERS));
+    jsonMap.put("request_headers", filterMap(request.getHeaders(), redactedRequestHeaders));
     jsonMap.put("response_headers", filterResponseHeaders(request, httpResponse));
     jsonMap.put("response_status_code", httpResponse.getStatusCode());
     jsonMap.put("response_status_message", httpResponse.getStatusMessage());

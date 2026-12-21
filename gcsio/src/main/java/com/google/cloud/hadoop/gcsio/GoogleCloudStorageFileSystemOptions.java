@@ -79,6 +79,13 @@ public abstract class GoogleCloudStorageFileSystemOptions {
     getCloudStorageOptions().throwIfNotValid();
   }
 
+  /** Returns a copy to print in logs: the values of the HTTP request headers can be secrets. */
+  GoogleCloudStorageFileSystemOptions withRedactedHttpRequestHeaders() {
+    return toBuilder()
+        .setCloudStorageOptions(getCloudStorageOptions().withRedactedHttpRequestHeaders())
+        .build();
+  }
+
   /** Mutable builder for {@link GoogleCloudStorageFileSystemOptions}. */
   @AutoValue.Builder
   public abstract static class Builder {
