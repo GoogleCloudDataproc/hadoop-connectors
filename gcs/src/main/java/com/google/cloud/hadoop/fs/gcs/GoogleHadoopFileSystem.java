@@ -1226,7 +1226,13 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
         result = delegationTokens.getBoundOrNewDT(renewer);
       }
 
-      logger.atFiner().log("getDelegationToken(renewer: %s): %s", renewer, result);
+      if (result == null) {
+        logger.atFiner().log("getDelegationToken(renewer: %s): null", renewer);
+      } else {
+        logger.atFiner().log(
+            "getDelegationToken(renewer: %s): kind=%s, service=%s",
+            renewer, result.getKind(), result.getService());
+      }
       return result;
     }
   }
