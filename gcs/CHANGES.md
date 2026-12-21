@@ -1,6 +1,9 @@
 # Release Notes
 
 ## Next
+1. Replace resumable upload IDs in the exceptions of the gRPC write channels, and in logged
+   exception messages, with the digest that the trace log prints for the same upload.
+
 1. Stop printing the whole object in the `updateItems` debug log and in the "object must have a
    bucket/name" error messages. For objects with a customer-supplied encryption key these
    messages included the key hash.

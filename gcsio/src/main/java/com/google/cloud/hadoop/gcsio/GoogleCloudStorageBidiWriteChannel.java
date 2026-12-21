@@ -52,7 +52,9 @@ public class GoogleCloudStorageBidiWriteChannel implements FinalizableWritableBy
       this.gcsAppendChannel = appendUploadSession.open();
     } catch (StorageException e) {
       GoogleCloudStorageEventBus.postOnException();
-      throw new IOException("Failed to initialize appendable upload session for: " + resourceId, e);
+      throw new IOException(
+          "Failed to initialize appendable upload session for: " + resourceId,
+          UploadIdRedactor.redact(e));
     }
   }
 
@@ -107,7 +109,11 @@ public class GoogleCloudStorageBidiWriteChannel implements FinalizableWritableBy
   public int write(ByteBuffer src) throws IOException {
     if (!open) throw new ClosedChannelException();
     checkNotNull(src, "Source ByteBuffer (src) cannot be null");
-    return StorageChannelUtils.blockingEmptyTo(src, gcsAppendChannel);
+    try {
+      return StorageChannelUtils.blockingEmptyTo(src, gcsAppendChannel);
+    } catch (IOException | RuntimeException e) {
+      throw UploadIdRedactor.redactForRethrow(e);
+    }
   }
 
   @Override
@@ -121,7 +127,11 @@ public class GoogleCloudStorageBidiWriteChannel implements FinalizableWritableBy
       return;
     }
 
-    gcsAppendChannel.close();
+    try {
+      gcsAppendChannel.close();
+    } catch (IOException | RuntimeException e) {
+      throw UploadIdRedactor.redactForRethrow(e);
+    }
   }
 
   @Override
@@ -135,6 +145,10 @@ public class GoogleCloudStorageBidiWriteChannel implements FinalizableWritableBy
       return;
     }
 
-    gcsAppendChannel.finalizeAndClose();
+    try {
+      gcsAppendChannel.finalizeAndClose();
+    } catch (IOException | RuntimeException e) {
+      throw UploadIdRedactor.redactForRethrow(e);
+    }
   }
 }

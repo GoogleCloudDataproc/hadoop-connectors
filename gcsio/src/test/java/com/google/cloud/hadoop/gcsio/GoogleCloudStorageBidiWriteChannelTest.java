@@ -25,6 +25,7 @@ import com.google.cloud.storage.BlobAppendableUpload.AppendableUploadWriteableBy
 import com.google.cloud.storage.BlobAppendableUploadConfig;
 import com.google.cloud.storage.BlobInfo;
 import com.google.cloud.storage.Storage;
+import com.google.cloud.storage.StorageException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -167,6 +168,53 @@ public class GoogleCloudStorageBidiWriteChannelTest {
         capturedContent.toByteArray());
 
     verify(mockGcsAppendChannel, times(2)).write(any(ByteBuffer.class));
+  }
+
+  @Test
+  public void constructor_failureWithUploadId_throwsWithoutRawUploadId() throws IOException {
+    when(mockAppendUploadSession.open()).thenThrow(FakeUploadFailure.newStorageException());
+
+    IOException thrown = assertThrows(IOException.class, this::getJavaStorageChannel);
+
+    FakeUploadFailure.assertHasOnlyDigestOfUploadId(thrown);
+    FakeUploadFailure.assertKeepsCodeAndReason(thrown.getCause());
+  }
+
+  @Test
+  public void write_failureWithUploadId_throwsWithoutRawUploadId() throws IOException {
+    writeChannel = getJavaStorageChannel();
+    when(mockGcsAppendChannel.write(any(ByteBuffer.class)))
+        .thenThrow(FakeUploadFailure.newStorageException());
+
+    StorageException thrown =
+        assertThrows(
+            StorageException.class, () -> writeChannel.write(ByteBuffer.wrap(new byte[] {1})));
+
+    FakeUploadFailure.assertHasOnlyDigestOfUploadId(thrown);
+    FakeUploadFailure.assertKeepsCodeAndReason(thrown);
+  }
+
+  @Test
+  public void close_failureWithUploadId_throwsWithoutRawUploadId() throws IOException {
+    writeChannel = getJavaStorageChannel();
+    doThrow(FakeUploadFailure.newStorageException()).when(mockGcsAppendChannel).close();
+
+    StorageException thrown = assertThrows(StorageException.class, () -> writeChannel.close());
+
+    FakeUploadFailure.assertHasOnlyDigestOfUploadId(thrown);
+    FakeUploadFailure.assertKeepsCodeAndReason(thrown);
+  }
+
+  @Test
+  public void finalizeAndClose_failureWithUploadId_throwsWithoutRawUploadId() throws IOException {
+    writeChannel = getJavaStorageChannel();
+    doThrow(FakeUploadFailure.newStorageException()).when(mockGcsAppendChannel).finalizeAndClose();
+
+    StorageException thrown =
+        assertThrows(StorageException.class, () -> writeChannel.finalizeAndClose());
+
+    FakeUploadFailure.assertHasOnlyDigestOfUploadId(thrown);
+    FakeUploadFailure.assertKeepsCodeAndReason(thrown);
   }
 
   private GoogleCloudStorageBidiWriteChannel getJavaStorageChannel() throws IOException {

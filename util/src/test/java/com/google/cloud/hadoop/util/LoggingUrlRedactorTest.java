@@ -418,6 +418,68 @@ public class LoggingUrlRedactorTest {
   }
 
   @Test
+  public void redactUploadIdsInText_digestsUploadIdFieldsAndHeaderLines() {
+    String id = "SECRET_FIELD_UPLOAD_ID";
+    String digest = LoggingUrlRedactor.digestToken(id);
+
+    assertThat(
+            LoggingUrlRedactor.redactUploadIdsInText(
+                "\t|> \t\tupload_id: " + id + "\n\t|> \t\twrite_offset: 10"))
+        .isEqualTo("\t|> \t\tupload_id: " + digest + "\n\t|> \t\twrite_offset: 10");
+    assertThat(LoggingUrlRedactor.redactUploadIdsInText("upload_id: \"" + id + "\""))
+        .isEqualTo("upload_id: \"" + digest + "\"");
+    assertThat(LoggingUrlRedactor.redactUploadIdsInText("bucket=bkt&upload_id=" + id + "&name=a"))
+        .isEqualTo("bucket=bkt&upload_id=" + digest + "&name=a");
+    assertThat(LoggingUrlRedactor.redactUploadIdsInText("\t|< x-guploader-uploadid: " + id))
+        .isEqualTo("\t|< x-guploader-uploadid: " + digest);
+    assertThat(LoggingUrlRedactor.redactUploadIdsInText("X-GUploader-UploadID: " + id + "\n"))
+        .isEqualTo("X-GUploader-UploadID: " + digest + "\n");
+  }
+
+  @Test
+  public void redactUploadIdsInText_keepsDigestsEmptyIdsAndOtherText() {
+    String digested = "upload_id=" + LoggingUrlRedactor.digestToken("SECRET_FIELD_UPLOAD_ID");
+    String emptyId = "upload_id:\n\twrite_offset: 10";
+    String otherText = "uploaded 10 bytes, id: 5";
+
+    assertThat(LoggingUrlRedactor.redactUploadIdsInText(digested)).isEqualTo(digested);
+    assertThat(LoggingUrlRedactor.redactUploadIdsInText(emptyId)).isEqualTo(emptyId);
+    assertThat(LoggingUrlRedactor.redactUploadIdsInText(otherText)).isEqualTo(otherText);
+  }
+
+  @Test
+  public void redactThrowable_digestsUploadIdsOutsideUrls() {
+    String id = "SECRET_MESSAGE_UPLOAD_ID";
+    IOException original = new IOException("write failed\n\tupload_id: " + id);
+
+    Throwable redacted = LoggingUrlRedactor.redactThrowable(original);
+
+    assertThat(redacted)
+        .hasMessageThat()
+        .isEqualTo("write failed\n\tupload_id: " + LoggingUrlRedactor.digestToken(id));
+  }
+
+  @Test
+  public void redactThrowable_withCopier_usesDefaultCopyOnlyWhenCopierReturnsNull() {
+    String id = "SECRET_COPIER_UPLOAD_ID";
+    IOException cause = new IOException("upload_id=" + id);
+    IllegalStateException outer = new IllegalStateException("upload failed", cause);
+
+    Throwable redacted =
+        LoggingUrlRedactor.redactThrowable(
+            outer,
+            (original, message, redactedCause) ->
+                original instanceof IOException ? new IOException(message, redactedCause) : null);
+
+    assertThat(redacted.toString()).isEqualTo("java.lang.IllegalStateException: upload failed");
+    assertThat(redacted.getCause().getClass()).isEqualTo(IOException.class);
+    assertThat(redacted.getCause())
+        .hasMessageThat()
+        .isEqualTo("upload_id=" + LoggingUrlRedactor.digestToken(id));
+    assertThat(redacted.getCause().getStackTrace()).isEqualTo(cause.getStackTrace());
+  }
+
+  @Test
   public void digestToken_handlesNullEmptyAndDeterministicHash() {
     assertThat(LoggingUrlRedactor.digestToken(null)).isEqualTo("null");
     assertThat(LoggingUrlRedactor.digestToken("")).isEmpty();

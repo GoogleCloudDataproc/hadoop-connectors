@@ -53,7 +53,7 @@ class GoogleCloudStorageClientWriteChannel implements WritableByteChannel {
       this.writableByteChannel = blobWriteSession.open();
     } catch (StorageException e) {
       GoogleCloudStorageEventBus.postOnException();
-      throw new IOException(e);
+      throw new IOException(UploadIdRedactor.redact(e));
     }
   }
 
@@ -121,8 +121,10 @@ class GoogleCloudStorageClientWriteChannel implements WritableByteChannel {
       writableByteChannel.close();
     } catch (Exception e) {
       GoogleCloudStorageEventBus.postOnException();
+      Throwable redacted = UploadIdRedactor.redact(e);
       throw new IOException(
-          String.format("Upload failed for '%s'. reason=%s", resourceId, e.getMessage()), e);
+          String.format("Upload failed for '%s'. reason=%s", resourceId, redacted.getMessage()),
+          redacted);
     } finally {
       writableByteChannel = null;
     }
@@ -138,6 +140,10 @@ class GoogleCloudStorageClientWriteChannel implements WritableByteChannel {
 
   @Override
   public int write(ByteBuffer src) throws IOException {
-    return writeInternal(src);
+    try {
+      return writeInternal(src);
+    } catch (IOException | RuntimeException e) {
+      throw UploadIdRedactor.redactForRethrow(e);
+    }
   }
 }

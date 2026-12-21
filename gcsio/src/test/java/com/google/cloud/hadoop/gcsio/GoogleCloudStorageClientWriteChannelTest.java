@@ -18,7 +18,9 @@ package com.google.cloud.hadoop.gcsio;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.storage.v2.ServiceConstants.Values.MAX_WRITE_CHUNK_BYTES;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -37,8 +39,10 @@ import com.google.cloud.storage.BlobInfo;
 import com.google.cloud.storage.BlobWriteSession;
 import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.Storage.BlobWriteOption;
+import com.google.cloud.storage.StorageException;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -125,6 +129,38 @@ public class GoogleCloudStorageClientWriteChannelTest {
     verify(fakeWriteChannel, times(1)).close();
     verifyBlobInfoProperties(blobInfoCapture, resourceId);
     verifyBlobWriteOptionProperties(blobWriteOptionsCapture);
+  }
+
+  @Test
+  public void constructor_failureWithUploadId_throwsWithoutRawUploadId() throws IOException {
+    when(mockBlobWriteSession.open()).thenThrow(FakeUploadFailure.newStorageException());
+
+    IOException thrown = assertThrows(IOException.class, this::getJavaStorageChannel);
+
+    FakeUploadFailure.assertHasOnlyDigestOfUploadId(thrown);
+    FakeUploadFailure.assertKeepsCodeAndReason(thrown.getCause());
+  }
+
+  @Test
+  public void write_failureWithUploadId_throwsWithoutRawUploadId() throws IOException {
+    doThrow(FakeUploadFailure.newStorageException()).when(fakeWriteChannel).write(any());
+
+    StorageException thrown =
+        assertThrows(StorageException.class, () -> writeChannel.write(ByteBuffer.allocate(1)));
+
+    FakeUploadFailure.assertHasOnlyDigestOfUploadId(thrown);
+    FakeUploadFailure.assertKeepsCodeAndReason(thrown);
+  }
+
+  @Test
+  public void close_failureWithUploadId_throwsWithoutRawUploadId() throws IOException {
+    doThrow(FakeUploadFailure.newStorageException()).when(fakeWriteChannel).close();
+
+    IOException thrown = assertThrows(IOException.class, () -> writeChannel.close());
+
+    assertThat(thrown).hasMessageThat().startsWith("Upload failed for '" + resourceId + "'");
+    FakeUploadFailure.assertHasOnlyDigestOfUploadId(thrown);
+    FakeUploadFailure.assertKeepsCodeAndReason(thrown.getCause());
   }
 
   private GoogleCloudStorageClientWriteChannel getJavaStorageChannel() throws IOException {

@@ -93,6 +93,28 @@ public final class LoggingUrlRedactor {
 
   private static final Pattern DIGEST_PATTERN = Pattern.compile("sha256:[0-9a-f]{16}");
 
+  // An upload ID outside of a URL: a "upload_id: <id>" or "upload_id=<id>" field, or a
+  // "X-GUploader-UploadID: <id>" header line.
+  private static final Pattern UPLOAD_ID_IN_TEXT_PATTERN =
+      Pattern.compile(
+          "\\b((?:upload_id|x-guploader-uploadid)[ \\t]*[:=][ \\t]*\"?)"
+              + "([^\\s\"'&,;<>(){}\\[\\]]+)",
+          Pattern.CASE_INSENSITIVE);
+
+  /**
+   * Copies a throwable whose message or cause had to be redacted, for types that {@link
+   * LoggingUrlRedactor} cannot copy itself.
+   */
+  public interface ThrowableCopier {
+
+    /**
+     * Returns a copy of {@code original} with the given message and cause, or {@code null} to use
+     * the default copy.
+     */
+    @Nullable
+    Throwable copy(Throwable original, @Nullable String message, @Nullable Throwable cause);
+  }
+
   private LoggingUrlRedactor() {}
 
   /**
@@ -138,18 +160,28 @@ public final class LoggingUrlRedactor {
   /**
    * Returns a copy of {@code throwable} that is safe to log or rethrow: HTTP(S) URLs in the
    * messages of the throwable, its causes, and its suppressed exceptions are redacted via {@link
-   * #redactUrlString(String)}, and stack traces are preserved. {@link HttpResponseException} and
-   * {@link GoogleJsonResponseException} keep their type, status, headers, and error details so that
+   * #redactUrlString(String)}, upload IDs outside of URLs are replaced with {@link
+   * #digestToken(String)}, and stack traces are preserved. {@link HttpResponseException} and {@link
+   * GoogleJsonResponseException} keep their type, status, headers, and error details so that
    * callers such as {@link ApiErrorExtractor} keep working. Other throwables that need redaction
    * are replaced with a copy that reports the original class name. Returns {@code throwable} itself
    * if nothing needs to be redacted.
    */
   @Nullable
   public static Throwable redactThrowable(@Nullable Throwable throwable) {
+    return redactThrowable(throwable, (original, message, cause) -> null);
+  }
+
+  /**
+   * Same as {@link #redactThrowable(Throwable)}, but throwables that need redaction are first
+   * offered to {@code copier}, so that callers can keep exception types of their own.
+   */
+  @Nullable
+  public static Throwable redactThrowable(@Nullable Throwable throwable, ThrowableCopier copier) {
     if (throwable == null) {
       return null;
     }
-    return redactThrowable(throwable, Collections.newSetFromMap(new IdentityHashMap<>()));
+    return redactThrowable(throwable, copier, Collections.newSetFromMap(new IdentityHashMap<>()));
   }
 
   /**
@@ -188,27 +220,50 @@ public final class LoggingUrlRedactor {
     return out.append(text, copiedUpTo, text.length()).toString();
   }
 
-  private static Throwable redactThrowable(Throwable throwable, Set<Throwable> visited) {
+  /**
+   * Returns {@code text} with every upload ID outside of a URL replaced with {@link
+   * #digestToken(String)}.
+   */
+  @VisibleForTesting
+  static String redactUploadIdsInText(String text) {
+    Matcher matcher = UPLOAD_ID_IN_TEXT_PATTERN.matcher(text);
+    StringBuilder out = new StringBuilder(text.length());
+    while (matcher.find()) {
+      matcher.appendReplacement(
+          out, Matcher.quoteReplacement(matcher.group(1) + digestToken(matcher.group(2))));
+    }
+    return matcher.appendTail(out).toString();
+  }
+
+  private static String redactText(String text) {
+    return redactUploadIdsInText(redactUrlsInText(text));
+  }
+
+  private static Throwable redactThrowable(
+      Throwable throwable, ThrowableCopier copier, Set<Throwable> visited) {
     visited.add(throwable);
     String message = throwable.getMessage();
-    String redactedMessage = message == null ? null : redactUrlsInText(message);
+    String redactedMessage = message == null ? null : redactText(message);
     Throwable cause = throwable.getCause();
     Throwable redactedCause =
-        cause == null || visited.contains(cause) ? null : redactThrowable(cause, visited);
+        cause == null || visited.contains(cause) ? null : redactThrowable(cause, copier, visited);
     boolean changed = !Objects.equals(message, redactedMessage) || redactedCause != cause;
     Throwable[] suppressed = throwable.getSuppressed();
     Throwable[] redactedSuppressed = new Throwable[suppressed.length];
     for (int i = 0; i < suppressed.length; i++) {
       redactedSuppressed[i] =
-          visited.contains(suppressed[i]) ? null : redactThrowable(suppressed[i], visited);
+          visited.contains(suppressed[i]) ? null : redactThrowable(suppressed[i], copier, visited);
       changed |= redactedSuppressed[i] != suppressed[i];
     }
     if (!changed) {
       return throwable;
     }
-    Throwable copy = copyWithMessage(throwable, redactedMessage);
-    if (redactedCause != null) {
-      copy.initCause(redactedCause);
+    Throwable copy = copier.copy(throwable, redactedMessage, redactedCause);
+    if (copy == null) {
+      copy = copyWithMessage(throwable, redactedMessage);
+      if (redactedCause != null) {
+        copy.initCause(redactedCause);
+      }
     }
     copy.setStackTrace(throwable.getStackTrace());
     for (Throwable redactedSuppressedThrowable : redactedSuppressed) {
@@ -229,7 +284,7 @@ public final class LoggingUrlRedactor {
                   httpException.getStatusMessage(),
                   httpException.getHeaders())
               .setMessage(message)
-              .setContent(content == null ? null : redactUrlsInText(content))
+              .setContent(content == null ? null : redactText(content))
               .setAttemptCount(httpException.getAttemptCount());
       return httpException instanceof GoogleJsonResponseException
           ? new GoogleJsonResponseException(
