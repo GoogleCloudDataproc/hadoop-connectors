@@ -108,6 +108,7 @@ public class HadoopCredentialsConfigurationTest {
   private GoogleCredentials getCredentials(HttpTransport transport) throws IOException {
     return HadoopCredentialsConfiguration.getCredentials(
         Suppliers.ofInstance(transport),
+        Suppliers.ofInstance(transport),
         configuration,
         ImmutableList.of(HadoopCredentialsConfiguration.BASE_KEY_PREFIX));
   }

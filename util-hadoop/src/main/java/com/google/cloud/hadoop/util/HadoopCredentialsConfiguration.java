@@ -191,19 +191,30 @@ public class HadoopCredentialsConfiguration {
   public static GoogleCredentials getCredentials(Configuration config, String... keyPrefixesVararg)
       throws IOException {
     List<String> keyPrefixes = getConfigKeyPrefixes(keyPrefixesVararg);
-    return getCredentials(getHttpTransport(config, keyPrefixes), config, keyPrefixes);
+    return getCredentials(
+        getHttpTransport(config, keyPrefixes),
+        getMetadataServerHttpTransport(config, keyPrefixes),
+        config,
+        keyPrefixes);
   }
 
   @VisibleForTesting
   static GoogleCredentials getCredentials(
-      Supplier<HttpTransport> transport, Configuration config, List<String> keyPrefixes)
+      Supplier<HttpTransport> transport,
+      Supplier<HttpTransport> metadataServerTransport,
+      Configuration config,
+      List<String> keyPrefixes)
       throws IOException {
-    GoogleCredentials credentials = getCredentialsInternal(transport, config, keyPrefixes);
+    GoogleCredentials credentials =
+        getCredentialsInternal(transport, metadataServerTransport, config, keyPrefixes);
     return credentials == null ? null : configureCredentials(config, keyPrefixes, credentials);
   }
 
   private static GoogleCredentials getCredentialsInternal(
-      Supplier<HttpTransport> transport, Configuration config, List<String> keyPrefixes)
+      Supplier<HttpTransport> transport,
+      Supplier<HttpTransport> metadataServerTransport,
+      Configuration config,
+      List<String> keyPrefixes)
       throws IOException {
     AuthenticationType authenticationType =
         AUTHENTICATION_TYPE_SUFFIX.withPrefixes(keyPrefixes).get(config, config::getEnum);
@@ -222,10 +233,11 @@ public class HadoopCredentialsConfiguration {
         accessTokenProvider.setConf(config);
         return new AccessTokenProviderCredentials(accessTokenProvider);
       case APPLICATION_DEFAULT:
-        return GoogleCredentials.getApplicationDefault(transport::get);
+        return withMetadataServerTransport(
+            GoogleCredentials.getApplicationDefault(transport::get), metadataServerTransport);
       case COMPUTE_ENGINE:
         return ComputeEngineCredentials.newBuilder()
-            .setHttpTransportFactory(transport::get)
+            .setHttpTransportFactory(metadataServerTransport::get)
             .build();
       case SERVICE_ACCOUNT_JSON_KEYFILE:
         String keyFile =
@@ -355,6 +367,35 @@ public class HadoopCredentialsConfiguration {
             throw new UncheckedIOException(e);
           }
         });
+  }
+
+  /**
+   * Returns a transport that does not use the configured proxy. The metadata server sends tokens
+   * over plain HTTP, so requests to it must not go through a proxy.
+   */
+  private static Supplier<HttpTransport> getMetadataServerHttpTransport(
+      Configuration config, List<String> keyPrefixes) {
+    return Suppliers.memoize(
+        () -> {
+          try {
+            return HttpTransportFactory.createHttpTransport(
+                /* proxyAddress= */ null,
+                /* proxyUsername= */ null,
+                /* proxyPassword= */ null,
+                READ_TIMEOUT_SUFFIX.withPrefixes(keyPrefixes).getTimeDuration(config));
+          } catch (IOException e) {
+            throw new UncheckedIOException(e);
+          }
+        });
+  }
+
+  /** Makes Compute Engine credentials call the metadata server with the given transport. */
+  private static GoogleCredentials withMetadataServerTransport(
+      GoogleCredentials credentials, Supplier<HttpTransport> metadataServerTransport) {
+    return credentials instanceof ComputeEngineCredentials
+        ? ((ComputeEngineCredentials) credentials)
+            .toBuilder().setHttpTransportFactory(metadataServerTransport::get).build()
+        : credentials;
   }
 
   private static GoogleCredentials configureCredentials(

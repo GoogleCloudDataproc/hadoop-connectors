@@ -1,6 +1,10 @@
 # Release Notes
 
 ## Next
+1. Do not send token requests to the Compute Engine metadata server through the proxy configured
+   with `fs.gs.proxy.address`. This applies to the `COMPUTE_ENGINE` authentication type and to
+   `APPLICATION_DEFAULT` when it resolves to Compute Engine credentials.
+
 1. Keep secrets out of debug and trace logs: configuration reads log only the names of
    `fs.gs.storage.http.headers.*` and hide the user info of URL and proxy address values, logged
    storage options hide HTTP header values, and the request trace log (`fs.gs.tracelog.enable`)

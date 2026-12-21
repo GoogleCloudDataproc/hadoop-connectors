@@ -181,6 +181,7 @@
 
     Proxy address that connector can use to send Cloud Storage requests. The
     proxy must be an HTTP proxy and address should be in the `host:port` form.
+    Token requests to the Compute Engine metadata server do not use the proxy.
 
 *   `fs.gs.proxy.username` (not set by default)
 
