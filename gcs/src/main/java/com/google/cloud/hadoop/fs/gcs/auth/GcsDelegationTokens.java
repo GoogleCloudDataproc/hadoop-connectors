@@ -268,7 +268,11 @@ public class GcsDelegationTokens extends AbstractService {
       throw e;
     }
     if (identifier == null) {
-      throw new DelegationTokenIOException("Failed to unmarshall token " + token);
+      throw new DelegationTokenIOException(
+          String.format(
+              "Failed to unmarshall token of kind %s for service %s:"
+                  + " no TokenIdentifier implementation could be loaded for this kind",
+              token.getKind(), token.getService()));
     }
     return identifier;
   }

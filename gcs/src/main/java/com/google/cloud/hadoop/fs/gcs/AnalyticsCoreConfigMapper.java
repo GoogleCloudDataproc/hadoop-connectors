@@ -25,6 +25,7 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions.ClientT
 import com.google.cloud.hadoop.util.HadoopConfigurationProperty;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration;
 import com.google.cloud.hadoop.util.HadoopCredentialsConfiguration.AuthenticationType;
+import com.google.cloud.hadoop.util.HttpTransportFactory;
 import com.google.cloud.hadoop.util.RedactedString;
 import com.google.cloud.hadoop.util.RequesterPaysOptions.RequesterPaysMode;
 import com.google.common.annotations.VisibleForTesting;
@@ -34,6 +35,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -88,6 +90,14 @@ final class AnalyticsCoreConfigMapper {
   static final String HTTP_READ_TIMEOUT_KEY = "analytics-core.auth.http.read-timeout-ms";
   static final String RETRY_MAX_ATTEMPTS_KEY = "analytics-core.retry.max-attempts";
   static final String RETRY_TOTAL_TIMEOUT_MS_KEY = "analytics-core.retry.total-timeout-ms";
+  static final String FOOTER_CACHE_ENABLED_KEY = "analytics-core.footer.cache.enabled";
+  static final String SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY =
+      "analytics-core.small-file.footer.prefetch.size-bytes";
+  static final String READ_CHUNK_SIZE_KEY = "channel.read.chunk-size-bytes";
+
+  static final int DEFAULT_SMALL_FILE_FOOTER_PREFETCH_SIZE_BYTES = 256 * 1024;
+  static final int DEFAULT_RANDOM_READ_MIN_REQUEST_SIZE_BYTES = 4 * 1024;
+  static final int DEFAULT_READ_CHUNK_SIZE_BYTES = 0;
 
   /**
    * Maximum total elapsed time for Apiary HTTP retries (30 minutes, matching {@code
@@ -256,8 +266,19 @@ final class AnalyticsCoreConfigMapper {
   }
 
   /**
-   * Maps configurations from Hadoop Configuration to a map suitable for Analytics Core. If a
-   * configuration flag is not set by the user, Analytics Core defaults will be used.
+   * Maps configurations from Hadoop Configuration to a map suitable for Analytics Core.
+   *
+   * <p>When a configuration flag is not explicitly set (or is blank) via either its mapped {@code
+   * fs.gs.*} key or its native Analytics Core key, the connector supplies tuned read defaults for
+   * {@code analytics-core.read.thread.count}, {@code
+   * analytics-core.small-file.footer.prefetch.size-bytes} (256 KiB), {@code
+   * channel.read.chunk-size-bytes} (0, bypassing the {@code java-storage} internal 2 MiB buffer),
+   * and {@code analytics-core.random-read.min-request-size} (4 KiB on {@link Protocol#GRPC} and
+   * {@link Protocol#BIDI}; {@link Protocol#HTTP} keeps Analytics Core's 128 KiB default to avoid
+   * small-read HTTP request amplification). {@code analytics-core.read.inplace-seek-limit-bytes}
+   * and {@code analytics-core.footer.cache.enabled} are intentionally left at Analytics Core's
+   * built-in defaults (128 KiB and {@code false}, respectively) unless explicitly configured by the
+   * user.
    *
    * <p>Auth and proxy settings are translated from their connector spelling ({@code fs.gs.auth.*},
    * {@code fs.gs.proxy.*}, {@code fs.gs.token.server.url}) to the {@code analytics-core.auth.*}
@@ -334,6 +355,7 @@ final class AnalyticsCoreConfigMapper {
         prefix + USER_AGENT_KEY, GoogleHadoopFileSystemConfiguration.getApplicationName(config));
 
     Optional<Protocol> protocol = mapTransportProtocol(config, mappedProperties, prefix);
+    populateReadDefaults(mappedProperties, prefix, protocol);
     mapRetryConfigs(config, mappedProperties, prefix, protocol);
 
     mapEncryptionKey(config, mappedProperties, prefix);
@@ -385,6 +407,33 @@ final class AnalyticsCoreConfigMapper {
       map.remove(prefix + BIDI_WRITE_FINALIZE_ON_CLOSE_KEY);
     }
     return resolvedProtocol;
+  }
+
+  /**
+   * Applies connector read defaults without overriding explicit user settings (neither mapped
+   * {@code fs.gs.*} keys nor direct Analytics Core keys).
+   */
+  private static void populateReadDefaults(
+      Map<String, String> map, String prefix, Optional<Protocol> protocol) {
+    putDefaultIfBlank(
+        map,
+        prefix + READ_THREAD_COUNT_KEY,
+        String.valueOf(
+            GoogleHadoopFileSystemConfiguration.defaultVectoredReadThreadCount(
+                Runtime.getRuntime().availableProcessors())));
+    putDefaultIfBlank(
+        map,
+        prefix + SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY,
+        String.valueOf(DEFAULT_SMALL_FILE_FOOTER_PREFETCH_SIZE_BYTES));
+    putDefaultIfBlank(
+        map, prefix + READ_CHUNK_SIZE_KEY, String.valueOf(DEFAULT_READ_CHUNK_SIZE_BYTES));
+    if (protocol.isPresent()
+        && (protocol.get() == Protocol.GRPC || protocol.get() == Protocol.BIDI)) {
+      putDefaultIfBlank(
+          map,
+          prefix + RANDOM_READ_MIN_REQ_SIZE_KEY,
+          String.valueOf(DEFAULT_RANDOM_READ_MIN_REQUEST_SIZE_BYTES));
+    }
   }
 
   /**
@@ -505,7 +554,13 @@ final class AnalyticsCoreConfigMapper {
 
   private static void mapProxyConfigs(
       Configuration config, String prefix, Map<String, String> map) {
-    mapStringProperty(config, map, PROXY_ADDRESS, prefix + PROXY_ADDRESS_KEY);
+    URI parsedProxy =
+        HttpTransportFactory.parseProxyAddress(PROXY_ADDRESS.get(config, config::get));
+    if (parsedProxy != null) {
+      map.put(
+          prefix + PROXY_ADDRESS_KEY,
+          (parsedProxy.getScheme() == null ? "" : "http://") + parsedProxy.getRawAuthority());
+    }
     mapSecretProperty(config, map, PROXY_USERNAME, prefix + PROXY_USERNAME_KEY);
     mapSecretProperty(config, map, PROXY_PASSWORD, prefix + PROXY_PASSWORD_KEY);
   }

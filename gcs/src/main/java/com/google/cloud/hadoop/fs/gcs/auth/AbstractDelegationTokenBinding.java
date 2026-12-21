@@ -133,7 +133,9 @@ public abstract class AbstractDelegationTokenBinding extends AbstractService {
     token.setService(service);
     noteTokenCreated(token);
 
-    logger.atFine().log("Created token %s with token identifier %s", token, tokenIdentifier);
+    logger.atFine().log(
+        "Created token of kind %s for service %s with token identifier %s",
+        token.getKind(), token.getService(), tokenIdentifier);
     return token;
   }
 
@@ -143,6 +145,10 @@ public abstract class AbstractDelegationTokenBinding extends AbstractService {
    * DT is needed, that is: the filesystem has been deployed unbound.
    *
    * <p>If {@link #createDelegationToken} is overridden, this method can be replaced with a stub.
+   *
+   * <p>Do not include secrets in the identifier's {@code toString()} output, because it is logged
+   * at INFO level. External Hadoop code can also log raw serialized identifier bytes when decoding
+   * fails, so store only short-lived, narrowly scoped credentials here.
    *
    * @return the token data to include in the token identifier.
    * @throws IOException failure creating the token data.
@@ -155,6 +161,10 @@ public abstract class AbstractDelegationTokenBinding extends AbstractService {
    * DT is needed, that is: the filesystem has been deployed unbound.
    *
    * <p>If {@link #createDelegationToken} is overridden, this method can be replaced with a stub.
+   *
+   * <p>Do not include secrets in the identifier's {@code toString()} output, because it is logged
+   * at INFO level. External Hadoop code can also log raw serialized identifier bytes when decoding
+   * fails, so store only short-lived, narrowly scoped credentials here.
    *
    * @return the token data to include in the token identifier.
    * @throws IOException failure creating the token data.
