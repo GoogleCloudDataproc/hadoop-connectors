@@ -26,6 +26,7 @@ import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_FILE_CHECKSUM_TYPE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_GLOB_ALGORITHM;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_LAZY_INITIALIZATION_ENABLE;
+import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_LIST_FILES_FLAT_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_OPERATION_TRACE_LOG_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_OUTPUT_STREAM_SYNC_MIN_INTERVAL;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_WORKING_DIRECTORY;
@@ -57,8 +58,10 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystem;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemImpl;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageItemInfo;
+import com.google.cloud.hadoop.gcsio.GoogleCloudStorageOptions;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageStatistics;
 import com.google.cloud.hadoop.gcsio.ListFileOptions;
+import com.google.cloud.hadoop.gcsio.ListObjectOptions;
 import com.google.cloud.hadoop.gcsio.StorageResourceId;
 import com.google.cloud.hadoop.gcsio.StringPaths;
 import com.google.cloud.hadoop.gcsio.TrackedFeatures;
@@ -185,6 +188,11 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   private static final String OBJECT_FIELDS = "bucket,name,size,updated";
   private static final ListFileOptions LIST_OPTIONS =
       ListFileOptions.DEFAULT.toBuilder().setFields(OBJECT_FIELDS).build();
+  private static final ListObjectOptions FLAT_LIST_FILES_OPTIONS =
+      ListObjectOptions.DEFAULT_FLAT_LIST.toBuilder()
+          .setIncludePrefix(true)
+          .setFields(OBJECT_FIELDS)
+          .build();
   private static final String XATTR_KEY_PREFIX = "GHFS_XATTR_";
   // Use empty array as null value because GCS API already uses null value to remove metadata key
   private static final byte[] XATTR_NULL_VALUE = new byte[0];
@@ -221,6 +229,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   private long defaultBlockSize = BLOCK_SIZE.getDefault();
 
   @VisibleForTesting GlobAlgorithm globAlgorithm = GCS_GLOB_ALGORITHM.getDefault();
+  private boolean flatListFilesEnabled = GCS_LIST_FILES_FLAT_ENABLE.getDefault();
 
   // The bucket the file system is rooted in used for default values of:
   // -- working directory
@@ -329,6 +338,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
     }
 
     globAlgorithm = GCS_GLOB_ALGORITHM.get(config, config::getEnum);
+    flatListFilesEnabled = GCS_LIST_FILES_FLAT_ENABLE.get(config, config::getBoolean);
     checksumType = GCS_FILE_CHECKSUM_TYPE.get(config, config::getEnum);
     defaultBlockSize = BLOCK_SIZE.get(config, config::getLongBytes);
     reportedPermissions = new FsPermission(PERMISSIONS_TO_REPORT.get(config, config::get));
@@ -1302,46 +1312,88 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   /**
    * Lists the statuses and block locations of files under {@code hadoopPath}.
    *
-   * <p>When {@code recursive} is {@code true}, lists all objects under {@code hadoopPath/} with a
-   * flat prefix listing ({@code delimiter = null}) instead of calling {@link #listStatus(Path)} for
-   * every subdirectory. If nothing is under {@code hadoopPath/}, then {@code hadoopPath} is a file,
-   * an empty directory, or a missing path, and {@link FileSystem#listFiles(Path, boolean)} lists
-   * it. On non-HNS buckets where both a file {@code p} and objects under {@code p/} exist, {@code
-   * p} is listed as a directory.
+   * <p>When {@code recursive} is {@code true} and {@link
+   * GoogleHadoopFileSystemConfiguration#GCS_LIST_FILES_FLAT_ENABLE} is enabled, lists all objects
+   * under {@code hadoopPath/} with a flat prefix listing ({@code delimiter = null}) instead of
+   * calling {@link #listStatus(Path)} for every subdirectory. On non-HNS buckets where both a file
+   * {@code p} and objects under {@code p/} exist, {@code p} is listed as a directory (matching S3A
+   * and ABFS FNS).
    */
   @Override
   public RemoteIterator<LocatedFileStatus> listFiles(Path hadoopPath, boolean recursive)
       throws IOException {
+    if (!recursive || !flatListFilesEnabled) {
+      return super.listFiles(hadoopPath, recursive);
+    }
     checkArgument(hadoopPath != null, "hadoopPath must not be null");
     checkOpen();
-    if (!recursive) {
-      return super.listFiles(hadoopPath, false);
-    }
-    logger.atFiner().log("listFiles(hadoopPath: %s, recursive: true)", hadoopPath);
-    URI dirPrefix = UriPaths.toDirectory(getGcsPath(hadoopPath));
-    List<FileInfo> fileInfos =
-        trackDurationWithTracing(
-            instrumentation,
-            globalStorageStatistics,
-            GhfsStatistic.INVOCATION_LIST_STATUS,
-            hadoopPath,
-            traceFactory,
-            () -> getGcsFs().listFileInfoForPrefix(dirPrefix, LIST_OPTIONS));
-    if (fileInfos.isEmpty()) {
-      // Nothing is under hadoopPath/, so hadoopPath is a file, an empty directory, or a missing
-      // path, and the prefix listing cannot tell these apart. The default listFiles resolves them
-      // as the FileSystem contract requires: it returns the file itself, an empty listing, or
-      // throws FileNotFoundException. Only this case makes a second call.
-      return super.listFiles(hadoopPath, /* recursive= */ true);
-    }
-    String userName = getUgiUserName();
-    return RemoteIterators.mappingRemoteIterator(
-        RemoteIterators.filteringRemoteIterator(
-            RemoteIterators.remoteIteratorFromIterable(fileInfos), info -> !info.isDirectory()),
-        info -> {
-          FileStatus status = getGoogleHadoopFileStatus(info, userName);
-          return new LocatedFileStatus(status, getFileBlockLocations(status, 0, status.getLen()));
+    URI gcsPath = getGcsPath(hadoopPath);
+    StorageResourceId pathId =
+        StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ true);
+    StorageResourceId dirId = pathId.toDirectoryId();
+    return trackDurationWithTracing(
+        instrumentation,
+        globalStorageStatistics,
+        GhfsStatistic.INVOCATION_LIST_STATUS,
+        hadoopPath,
+        traceFactory,
+        () -> {
+          logger.atFiner().log("listFiles(hadoopPath: %s, recursive: true)", hadoopPath);
+          List<GoogleCloudStorageItemInfo> items =
+              getGcsFs()
+                  .getGcs()
+                  .listObjectInfo(
+                      dirId.getBucketName(), dirId.getObjectName(), FLAT_LIST_FILES_OPTIONS);
+          String userName = getUgiUserName();
+          if (items.isEmpty()) {
+            return listFilesWhenPrefixEmpty(hadoopPath, gcsPath, pathId, dirId, userName);
+          }
+          List<FileInfo> files = new ArrayList<>();
+          for (GoogleCloudStorageItemInfo item : items) {
+            if (!item.isDirectory()) {
+              files.add(FileInfo.fromItemInfo(item));
+            }
+          }
+          return RemoteIterators.mappingRemoteIterator(
+              RemoteIterators.remoteIteratorFromIterable(files),
+              info -> toLocatedFileStatus(info, userName));
         });
+  }
+
+  private RemoteIterator<LocatedFileStatus> listFilesWhenPrefixEmpty(
+      Path hadoopPath,
+      URI gcsPath,
+      StorageResourceId pathId,
+      StorageResourceId dirId,
+      String userName)
+      throws IOException {
+    if (pathId.isBucket()) {
+      return RemoteIterators.remoteIteratorFromIterator(Collections.emptyIterator());
+    }
+    FileInfo fileInfo = getGcsFs().getFileInfoObject(gcsPath);
+    if (fileInfo.exists()) {
+      return RemoteIterators.remoteIteratorFromSingleton(toLocatedFileStatus(fileInfo, userName));
+    }
+    if (isHnsFolder(gcsPath, dirId)) {
+      return RemoteIterators.remoteIteratorFromIterator(Collections.emptyIterator());
+    }
+    GoogleCloudStorageEventBus.postOnException();
+    throw new FileNotFoundException(
+        String.format("listFiles(hadoopPath: %s): '%s' does not exist.", hadoopPath, gcsPath));
+  }
+
+  private boolean isHnsFolder(URI gcsPath, StorageResourceId dirId) throws IOException {
+    GoogleCloudStorageOptions gcsOptions = getGcsFs().getOptions().getCloudStorageOptions();
+    return gcsOptions.isHnBucketRenameEnabled()
+        && gcsOptions.isHnOptimizationEnabled()
+        && getGcsFs().getGcs().isHnBucket(gcsPath)
+        && getGcsFs().getGcs().getFolderInfo(dirId).exists();
+  }
+
+  private LocatedFileStatus toLocatedFileStatus(FileInfo fileInfo, String userName)
+      throws IOException {
+    FileStatus status = getGoogleHadoopFileStatus(fileInfo, userName);
+    return new LocatedFileStatus(status, getFileBlockLocations(status, 0, status.getLen()));
   }
 
   @Override

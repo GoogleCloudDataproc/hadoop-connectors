@@ -150,6 +150,15 @@
     earlier only if there are no more objects). Directory objects are not
     counted. A call may return more files than this property's value.
 
+*   `fs.gs.list.files.flat.enable` (default: `false`)
+
+    When `true`, `GoogleHadoopFileSystem.listFiles(path, true)` uses a single
+    delimiter-free prefix listing instead of Hadoop's default recursive
+    `listStatus` directory walk, avoiding per-subdirectory RPCs on nested
+    directory trees. On non-HNS buckets where both a file `p` and objects under
+    `p/` exist, recursive `listFiles(p, true)` treats `p` as a directory
+    (matching S3A and ABFS FNS).
+
 *   `fs.gs.max.wait.for.empty.object.creation` (default: `3s`)
 
     Maximum amount of time to wait after exception during empty object creation.

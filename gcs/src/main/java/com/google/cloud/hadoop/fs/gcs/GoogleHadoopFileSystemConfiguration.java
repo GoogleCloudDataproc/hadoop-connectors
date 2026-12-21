@@ -291,6 +291,13 @@ public class GoogleHadoopFileSystemConfiguration {
           GoogleCloudStorageOptions.DEFAULT.getMaxListItemsPerCall());
 
   /**
+   * Configuration key for enabling flat prefix listing ({@code delimiter = null}) in {@link
+   * GoogleHadoopFileSystem#listFiles(Path, boolean)} when {@code recursive} is {@code true}.
+   */
+  public static final HadoopConfigurationProperty<Boolean> GCS_LIST_FILES_FLAT_ENABLE =
+      new HadoopConfigurationProperty<>("fs.gs.list.files.flat.enable", false);
+
+  /**
    * Configuration key for the max number of retries for failed HTTP request to GCS. Note that the
    * connector will retry *up to* the number of times as specified, using a default
    * ExponentialBackOff strategy.
