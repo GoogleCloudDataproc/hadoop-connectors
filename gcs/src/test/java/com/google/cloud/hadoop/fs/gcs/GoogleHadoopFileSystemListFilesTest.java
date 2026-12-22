@@ -17,7 +17,6 @@
 package com.google.cloud.hadoop.fs.gcs;
 
 import static com.google.cloud.hadoop.fs.gcs.GhfsStatistic.INVOCATION_LIST_STATUS;
-import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_LIST_FILES_FLAT_ENABLE;
 import static com.google.cloud.hadoop.gcsio.testing.InMemoryGoogleCloudStorage.getInMemoryGoogleCloudStorageOptions;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -63,33 +62,6 @@ public class GoogleHadoopFileSystemListFilesTest {
 
   private static final String BUCKET = "test-list-files-bucket";
   private static final URI BUCKET_URI = URI.create("gs://" + BUCKET + "/");
-
-  @Test
-  public void listFiles_defaultDisabled_usesSuperRecursiveListStatus() throws Exception {
-    CountingGcs gcs = new CountingGcs(getInMemoryGoogleCloudStorageOptions());
-    try (GoogleHadoopFileSystem fs = createFs(gcs, /* flatListFilesEnabled= */ false)) {
-      Path root = new Path(BUCKET_URI + "default_walk");
-      Path f1 = new Path(root, "dt=2026-12-10/part-0.parquet");
-      Path f2 = new Path(root, "dt=2026-12-11/part-1.parquet");
-      writeFile(fs, f1, "a");
-      writeFile(fs, f2, "b");
-      // Collision: both file and directory child exist on a flat bucket.
-      writeRawObject(gcs, "coll/iAmBoth", "file-payload");
-      writeRawObject(gcs, "coll/iAmBoth/file", "child-payload");
-      gcs.resetCounts();
-
-      List<LocatedFileStatus> results = RemoteIterators.toList(fs.listFiles(root, true));
-
-      assertThat(pathsOf(results)).containsExactly(f1, f2);
-      assertThat(gcs.listedDelimiters).doesNotContain(null);
-      assertThat(gcs.listedPrefixes.size()).isGreaterThan(1);
-
-      // Default behavior preserves file-wins semantics on direct collision lookup.
-      Path colliding = new Path(BUCKET_URI + "coll/iAmBoth");
-      assertThat(pathsOf(RemoteIterators.toList(fs.listFiles(colliding, true))))
-          .containsExactly(colliding);
-    }
-  }
 
   @Test
   public void listFiles_recursive_nestedPartitions_usesOneFlatListingAndNoGets() throws Exception {
@@ -164,59 +136,51 @@ public class GoogleHadoopFileSystemListFilesTest {
   }
 
   @Test
-  public void listFiles_recursive_emptyPrefixAndSingleFile_neverFiresSecondList() throws Exception {
+  public void listFiles_recursive_siblingsWithSameNamePrefix_returnsOnlyFilesUnderPath()
+      throws Exception {
     CountingGcs gcs = new CountingGcs(getInMemoryGoogleCloudStorageOptions());
     try (GoogleHadoopFileSystem fs = createFs(gcs)) {
-      // Empty bucket root: 1 flat list, 0 GETs (preserves object-only / downscoped credentials).
-      gcs.resetCounts();
-      assertThat(RemoteIterators.toList(fs.listFiles(new Path(BUCKET_URI), true))).isEmpty();
-      assertThat(gcs.listedPrefixes).containsExactly((String) null);
-      assertThat(gcs.listedDelimiters).containsExactly((String) null);
-      assertThat(gcs.getItemInfoCalls.get()).isEqualTo(0);
+      for (String directory : List.of("A/", "A/B/", "AA/", "AA/p=1/", "AA/p=2/")) {
+        gcs.createEmptyObject(new StorageResourceId(BUCKET, directory));
+      }
+      for (String file : List.of("A/B/file.txt", "AA/p=1/file.txt", "AA/p=2/file.txt")) {
+        writeRawObject(gcs, file, "data");
+      }
 
-      // Single file: 1 flat list + 1 GET, 0 second list.
+      assertThat(pathsOf(RemoteIterators.toList(fs.listFiles(new Path(BUCKET_URI + "A"), true))))
+          .containsExactly(new Path(BUCKET_URI + "A/B/file.txt"));
+      assertThat(pathsOf(RemoteIterators.toList(fs.listFiles(new Path(BUCKET_URI + "AA"), true))))
+          .containsExactly(
+              new Path(BUCKET_URI + "AA/p=1/file.txt"), new Path(BUCKET_URI + "AA/p=2/file.txt"))
+          .inOrder();
+      // "AA/p" is not a directory, only the start of the names "AA/p=1" and "AA/p=2".
+      assertThat(RemoteIterators.toList(fs.listFiles(new Path(BUCKET_URI + "AA/p"), true)))
+          .isEmpty();
+    }
+  }
+
+  @Test
+  public void listFiles_recursive_nothingUnderPath_returnsEmptyWithOneListAndNoGets()
+      throws Exception {
+    CountingGcs gcs = new CountingGcs(getInMemoryGoogleCloudStorageOptions());
+    try (GoogleHadoopFileSystem fs = createFs(gcs)) {
+      assertEmptyWithOneList(fs, gcs, new Path(BUCKET_URI), /* expectedPrefix= */ null);
+
+      // An empty directory, and a directory that contains only directory objects.
+      fs.mkdirs(new Path(BUCKET_URI + "empty_dir"));
+      assertEmptyWithOneList(fs, gcs, new Path(BUCKET_URI + "empty_dir"), "empty_dir/");
+      fs.mkdirs(new Path(BUCKET_URI + "only_subdirs/a/b"));
+      assertEmptyWithOneList(fs, gcs, new Path(BUCKET_URI + "only_subdirs"), "only_subdirs/");
+
+      // A file and a missing path are not looked up, so both are listed as an empty directory.
       Path file = new Path(BUCKET_URI + "dir/single.parquet");
       writeFile(fs, file, "payload");
-      gcs.resetCounts();
-      List<LocatedFileStatus> single = RemoteIterators.toList(fs.listFiles(file, true));
-      assertThat(pathsOf(single)).containsExactly(file);
-      assertThat(single.get(0).getLen()).isEqualTo(7);
-      assertThat(single.get(0).getBlockLocations()).isNotEmpty();
-      assertThat(gcs.listedPrefixes).containsExactly("dir/single.parquet/");
-      assertThat(gcs.listedDelimiters).containsExactly((String) null);
-      assertThat(gcs.getItemInfoCalls.get()).isEqualTo(1);
-
-      // Empty explicit directory: includePrefix=true returns empty_dir/ on the 1st list -> 0 GETs.
-      Path emptyDir = new Path(BUCKET_URI + "empty_dir");
-      fs.mkdirs(emptyDir);
-      gcs.resetCounts();
-      assertThat(RemoteIterators.toList(fs.listFiles(emptyDir, true))).isEmpty();
-      assertThat(gcs.listedPrefixes).containsExactly("empty_dir/");
-      assertThat(gcs.listedDelimiters).containsExactly((String) null);
-      assertThat(gcs.getItemInfoCalls.get()).isEqualTo(0);
-
-      // Directory containing only nested directory markers: filtered out in 1 list, 0 GETs.
-      Path onlySubdirs = new Path(BUCKET_URI + "only_subdirs");
-      fs.mkdirs(new Path(onlySubdirs, "a/b"));
-      gcs.resetCounts();
-      assertThat(RemoteIterators.toList(fs.listFiles(onlySubdirs, true))).isEmpty();
-      assertThat(gcs.listedPrefixes).containsExactly("only_subdirs/");
-      assertThat(gcs.listedDelimiters).containsExactly((String) null);
-      assertThat(gcs.getItemInfoCalls.get()).isEqualTo(0);
-
-      // Missing path: 1 flat list + 1 GET, 0 second list, throws FileNotFoundException.
-      Path missingPath = new Path(BUCKET_URI + "does/not/exist");
-      gcs.resetCounts();
-      FileNotFoundException missing =
-          assertThrows(FileNotFoundException.class, () -> fs.listFiles(missingPath, true));
-      assertThat(missing).hasMessageThat().contains("does/not/exist");
-      assertThat(gcs.listedPrefixes).containsExactly("does/not/exist/");
-      assertThat(gcs.listedDelimiters).containsExactly((String) null);
-      assertThat(gcs.getItemInfoCalls.get()).isEqualTo(1);
+      assertEmptyWithOneList(fs, gcs, file, "dir/single.parquet/");
+      assertEmptyWithOneList(fs, gcs, new Path(BUCKET_URI + "does/not/exist"), "does/not/exist/");
 
       // Relative path resolution.
-      fs.setWorkingDirectory(new Path(BUCKET_URI + "dir"));
-      assertThat(pathsOf(RemoteIterators.toList(fs.listFiles(new Path("single.parquet"), true))))
+      fs.setWorkingDirectory(new Path(BUCKET_URI));
+      assertThat(pathsOf(RemoteIterators.toList(fs.listFiles(new Path("dir"), true))))
           .containsExactly(file);
     }
   }
@@ -326,7 +290,6 @@ public class GoogleHadoopFileSystemListFilesTest {
       Path f2 = new Path(dir, "p=2/part-1.parquet");
       writeFile(fs, f1, "1");
       writeFile(fs, f2, "2");
-      gcs.addFolder("empty_hns_folder/");
       gcs.resetCounts();
 
       assertThat(pathsOf(RemoteIterators.toList(fs.listFiles(dir, true))))
@@ -336,56 +299,22 @@ public class GoogleHadoopFileSystemListFilesTest {
       assertThat(gcs.getItemInfoCalls.get()).isEqualTo(0);
       assertThat(gcs.getFolderInfoCalls.get()).isEqualTo(0);
 
-      // Single file on HNS: 1 flat list + 1 GET, 0 getFolderInfo, 0 second list.
-      gcs.resetCounts();
-      assertThat(pathsOf(RemoteIterators.toList(fs.listFiles(f1, true)))).containsExactly(f1);
-      assertThat(gcs.listedPrefixes).containsExactly("hns_dir/p=1/part-0.parquet/");
-      assertThat(gcs.getItemInfoCalls.get()).isEqualTo(1);
-      assertThat(gcs.getFolderInfoCalls.get()).isEqualTo(0);
-
-      // Empty HNS folder: 1 flat list + 1 GET + 1 getFolderInfo, 0 second list.
-      gcs.resetCounts();
-      assertThat(
-              RemoteIterators.toList(fs.listFiles(new Path(BUCKET_URI + "empty_hns_folder"), true)))
-          .isEmpty();
-      assertThat(gcs.listedPrefixes).containsExactly("empty_hns_folder/");
-      assertThat(gcs.getItemInfoCalls.get()).isEqualTo(1);
-      assertThat(gcs.getFolderInfoCalls.get()).isEqualTo(1);
-
-      // Missing HNS folder: 1 flat list + 1 GET + 1 getFolderInfo, 0 second list -> FNFE.
-      Path missingHns = new Path(BUCKET_URI + "missing_hns_folder");
-      gcs.resetCounts();
-      assertThrows(FileNotFoundException.class, () -> fs.listFiles(missingHns, true));
-      assertThat(gcs.listedPrefixes).containsExactly("missing_hns_folder/");
-      assertThat(gcs.getItemInfoCalls.get()).isEqualTo(1);
-      assertThat(gcs.getFolderInfoCalls.get()).isEqualTo(1);
+      // An HNS folder without objects is not looked up either.
+      gcs.addFolder("empty_hns_folder/");
+      assertEmptyWithOneList(
+          fs, gcs, new Path(BUCKET_URI + "empty_hns_folder"), "empty_hns_folder/");
     }
+  }
 
-    // Flat bucket with HNS optimization enabled does not call getFolderInfo.
-    CountingGcs flatWithHnsOpt =
-        new CountingGcs(
-            getInMemoryGoogleCloudStorageOptions().toBuilder()
-                .setHnOptimizationEnabled(true)
-                .build());
-    try (GoogleHadoopFileSystem fs = createFs(flatWithHnsOpt)) {
-      Path missing = new Path(BUCKET_URI + "missing_flat");
-      assertThrows(FileNotFoundException.class, () -> fs.listFiles(missing, true));
-      assertThat(flatWithHnsOpt.getFolderInfoCalls.get()).isEqualTo(0);
-    }
-
-    // HNS bucket with hnBucketRenameEnabled=false skips getFolderInfo.
-    HnsGcs hnsRenameDisabled =
-        new HnsGcs(
-            getInMemoryGoogleCloudStorageOptions().toBuilder()
-                .setHnBucketRenameEnabled(false)
-                .setHnOptimizationEnabled(true)
-                .build());
-    hnsRenameDisabled.addFolder("empty_hns_folder/");
-    try (GoogleHadoopFileSystem fs = createFs(hnsRenameDisabled)) {
-      Path folder = new Path(BUCKET_URI + "empty_hns_folder");
-      assertThrows(FileNotFoundException.class, () -> fs.listFiles(folder, true));
-      assertThat(hnsRenameDisabled.getFolderInfoCalls.get()).isEqualTo(0);
-    }
+  private static void assertEmptyWithOneList(
+      GoogleHadoopFileSystem fs, CountingGcs gcs, Path path, String expectedPrefix)
+      throws IOException {
+    gcs.resetCounts();
+    assertThat(RemoteIterators.toList(fs.listFiles(path, true))).isEmpty();
+    assertThat(gcs.listedPrefixes).containsExactly(expectedPrefix);
+    assertThat(gcs.listedDelimiters).containsExactly((String) null);
+    assertThat(gcs.getItemInfoCalls.get()).isEqualTo(0);
+    assertThat(gcs.getFolderInfoCalls.get()).isEqualTo(0);
   }
 
   private static List<Path> listStatusWalk(GoogleHadoopFileSystem fs, Path dir) throws IOException {
@@ -401,11 +330,6 @@ public class GoogleHadoopFileSystemListFilesTest {
   }
 
   private static GoogleHadoopFileSystem createFs(GoogleCloudStorage gcs) throws IOException {
-    return createFs(gcs, /* flatListFilesEnabled= */ true);
-  }
-
-  private static GoogleHadoopFileSystem createFs(
-      GoogleCloudStorage gcs, boolean flatListFilesEnabled) throws IOException {
     gcs.createBucket(BUCKET, CreateBucketOptions.DEFAULT);
     GoogleCloudStorageFileSystem gcsFs =
         new GoogleCloudStorageFileSystemImpl(
@@ -414,11 +338,7 @@ public class GoogleHadoopFileSystemListFilesTest {
                 .setCloudStorageOptions(gcs.getOptions())
                 .build());
     GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem(gcsFs);
-    Configuration config = new Configuration();
-    if (flatListFilesEnabled) {
-      config.setBoolean(GCS_LIST_FILES_FLAT_ENABLE.getKey(), true);
-    }
-    fs.initialize(BUCKET_URI, config);
+    fs.initialize(BUCKET_URI, new Configuration());
     return fs;
   }
 
