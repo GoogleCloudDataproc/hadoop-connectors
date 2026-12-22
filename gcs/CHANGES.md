@@ -1,6 +1,11 @@
 # Release Notes
 
 ## Next
+1. Update `HttpTransportFactory` to scope HTTP proxy credentials per transport via
+   `HttpURLConnection.setAuthenticator` instead of mutating the JVM-wide default `Authenticator`.
+   Setting `com.google.api.client.should_use_proxy` now drops configured proxy credentials even
+   when `https.proxyHost`/`https.proxyPort` match.
+
 1. Upgrade gRPC to 1.85.1 (Netty 4.2.17), libraries-bom to 26.93.0 and Guava to 33.7.2-jre to fix
    CVE-2026-75595 and CVE-2026-102554.
 
