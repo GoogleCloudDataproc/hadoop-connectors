@@ -50,6 +50,7 @@ import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageInputStream;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageOutputStream;
 import com.google.cloud.hadoop.fs.gcs.auth.GcsDelegationTokens;
 import com.google.cloud.hadoop.gcsio.CreateFileOptions;
+import com.google.cloud.hadoop.gcsio.CreateObjectOptions;
 import com.google.cloud.hadoop.gcsio.FeatureHeaderGenerator;
 import com.google.cloud.hadoop.gcsio.FileInfo;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorage;
@@ -838,6 +839,30 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
         });
   }
 
+  /**
+   * Creates an empty file, or replaces an existing file with an empty one, with a single request.
+   * Does not check for conflicting directories or concurrent writers, so use it only for marker
+   * files such as {@code _SUCCESS}.
+   */
+  public void createEmptyFile(Path hadoopPath) throws IOException {
+    trackDurationWithTracing(
+        instrumentation,
+        globalStorageStatistics,
+        GhfsStatistic.INVOCATION_CREATE,
+        hadoopPath,
+        traceFactory,
+        () -> {
+          checkArgument(hadoopPath != null, "hadoopPath must not be null");
+          checkOpen();
+          StorageResourceId resourceId =
+              StorageResourceId.fromUriPath(
+                  getGcsPath(hadoopPath), /* allowEmptyObjectName= */ false);
+          getGcsFs().getGcs().createEmptyObject(resourceId, CreateObjectOptions.DEFAULT_OVERWRITE);
+          incrementStatistic(GhfsStatistic.FILES_CREATED);
+          return null;
+        });
+  }
+
   @Override
   public FSDataOutputStream createNonRecursive(
       Path hadoopPath,
@@ -1537,6 +1562,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
       case CommonPathCapabilities.FS_CONCAT:
       case GcsConnectorCapabilities.OPEN_WITH_STATUS:
       case GcsConnectorCapabilities.GET_FILE_STATUS_WITH_HINT:
+      case GcsConnectorCapabilities.CREATE_EMPTY_FILE:
         return true;
       case GcsConnectorCapabilities.LIST_STATUS_STARTING_FROM:
         try {
@@ -2359,5 +2385,6 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
         "fs.gs.capability.getfilestatus.with.hint";
     public static final String LIST_STATUS_STARTING_FROM =
         "fs.gs.capability.liststatus.starting.from";
+    private static final String CREATE_EMPTY_FILE = "fs.gs.capability.create.empty.file";
   }
 }
