@@ -72,8 +72,7 @@ public abstract class GoogleCloudStorageOptions {
         .setBidiEnabled(false)
         .setFinalizeBeforeClose(false)
         .setHnOptimizationEnabled(false)
-        .setComposeDeleteSourceEnabled(false)
-        .setDirectUploadSuccessMarkerEnabled(false);
+        .setComposeDeleteSourceEnabled(false);
   }
 
   public abstract Builder toBuilder();
@@ -170,8 +169,6 @@ public abstract class GoogleCloudStorageOptions {
   public abstract boolean isHnOptimizationEnabled();
 
   public abstract boolean isComposeDeleteSourceEnabled();
-
-  public abstract boolean isDirectUploadSuccessMarkerEnabled();
 
   public RetryHttpInitializerOptions toRetryHttpInitializerOptions() {
     return RetryHttpInitializerOptions.builder()
@@ -274,9 +271,6 @@ public abstract class GoogleCloudStorageOptions {
     public abstract Builder setFinalizeBeforeClose(boolean finalizeBeforeClose);
 
     public abstract Builder setComposeDeleteSourceEnabled(boolean composeDeleteSourceEnabled);
-
-    public abstract Builder setDirectUploadSuccessMarkerEnabled(
-        boolean directUploadSuccessMarkerEnabled);
 
     abstract GoogleCloudStorageOptions autoBuild();
 

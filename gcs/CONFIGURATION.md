@@ -390,14 +390,6 @@ default service account impersonation.
 
     Enables Cloud Storage direct uploads. Is effective only if `fs.gs.client.type` is set to `HTTP_API_CLIENT`.
 
-*   `fs.gs.outputstream.direct.upload.success.marker.enable` (default: `false`)
-
-    If `true`, unconditional overwrites of `_SUCCESS` marker files skip the pre-create generation
-    lookup (`GET`) and, when closed with 0 bytes written, upload via a single retryable direct
-    multipart `POST` (`createEmptyObject`). Non-empty `_SUCCESS` writes lazily open the normal
-    resumable upload channel without a pre-create generation lookup. Is effective only for
-    JSON/HTTP uploads (when `fs.gs.grpc.write.enable` is `false`).
-
 *   `fs.gs.outputstream.sync.min.interval` (default: `0`)
 
     Output stream configuration that controls the minimum interval between
