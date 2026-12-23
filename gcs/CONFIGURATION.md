@@ -652,6 +652,11 @@ better latency and increased bandwidth. Currently supported only for read/write 
         `StorageControlClient`. Custom endpoints (`fs.gs.storage.root.url`), HTTP proxy
         settings (`fs.gs.proxy.*`), and custom retry configs do not apply to HNS folder
         RPCs until wired into `StorageControlSettings` in `gcs-analytics-core`.
+    *   **Requester Pays limitation:** Although `fs.gs.requester.pays.*` is mapped to
+        `user-project`, `gcs-analytics-core 1.8.0` does not propagate `user-project` on
+        object metadata lookups (`getBlob`), bucket lookups/creation, or Storage Control
+        folder RPCs. Do not enable this flag on Requester Pays buckets until an upstream
+        `gcs-analytics-core` release with full `user-project` propagation is pinned.
     *   **Additional behavioral caveats:** Downscoped delegation tokens are not supported
         and are rejected when this flag is enabled. `fs.gs.operation.move.enable=false` is
         ignored because Analytics Core always uses the GCS move API (`moveBlob`) for object
