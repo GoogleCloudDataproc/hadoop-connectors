@@ -1335,7 +1335,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
             traceFactory,
             () -> getGcsFs().listFileInfoForPrefix(dirPrefix, LIST_OPTIONS));
     if (fileInfos.isEmpty() && !hadoopPath.isRoot()) {
-      // Same as S3A: the path can be a file, an empty directory or missing.
+      // The path can be a file, an empty directory, or missing.
       FileStatus status = getFileStatus(hadoopPath);
       if (status.isFile()) {
         return RemoteIterators.remoteIteratorFromSingleton(

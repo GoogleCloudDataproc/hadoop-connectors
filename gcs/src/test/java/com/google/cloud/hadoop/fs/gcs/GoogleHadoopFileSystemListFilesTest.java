@@ -213,7 +213,7 @@ public class GoogleHadoopFileSystemListFilesTest {
       writeRawObject(gcs, "dir/iAmBoth/file", "nested-content");
       gcs.resetCounts();
 
-      // Listing the colliding path directly treats it as a directory (matching S3A / ABFS FNS).
+      // Listing the colliding path directly treats it as a directory.
       Path colliding = new Path(BUCKET_URI + "dir/iAmBoth");
       Path child = new Path(BUCKET_URI + "dir/iAmBoth/file");
       assertThat(pathsOf(RemoteIterators.toList(fs.listFiles(colliding, true))))
