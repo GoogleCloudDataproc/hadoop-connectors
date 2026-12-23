@@ -618,6 +618,60 @@ better latency and increased bandwidth. Currently supported only for read/write 
     and skipping the "implicit directory repair" step for rename and delete. Enabling this flag may introduce backward
     compatibility issues with older connector versions.
 
+### Analytics Core Configuration
+
+* `fs.gs.analytics.core.directory.operations.enable` (default: `false`)
+
+    Routes directory and metadata operations (`getFileStatus`, `getFileStatusWithHint`,
+    `listStatus`, `mkdirs`, `delete`, `rename`, `createNonRecursive` parent lookup,
+    `getFileChecksum`, and directory-conflict checks on `create`) through
+    `gcs-analytics-core` instead of legacy `gcsio`.
+
+    *   **Performance cache incompatibility:** Cannot be enabled together with
+        `fs.gs.performance.cache.enable=true` (`initialize()` throws
+        `IllegalArgumentException`).
+    *   **Glob algorithm override:** Forces `fs.gs.glob.algorithm` to `DEFAULT`
+        (logging a warning) so `globStatus` routes through Analytics Core.
+    *   **HNS native folders behavior:** When `fs.gs.hierarchical.namespace.folders.enable`
+        is `true` (default), Analytics Core always uses native HNS folder APIs for
+        `mkdirs`, `getFileStatus`, `listStatus`, `rename`, and `delete` without creating
+        placeholder objects for empty directories, regardless of
+        `fs.gs.hierarchical.namespace.folders.optimization.enable=false`. Empty native
+        folders created this way are not visible to older legacy connector versions
+        running with `fs.gs.hierarchical.namespace.folders.optimization.enable=false`.
+    *   **HNS IAM permission (`storage.buckets.get`):** Unlike the legacy `gcsio` path
+        (which detects HNS via `getStorageLayout`, requiring `storage.objects.list`),
+        `gcs-analytics-core` currently detects HNS via bucket metadata GET, which requires
+        `storage.buckets.get`. If the principal lacks `storage.buckets.get` (HTTP 401/403),
+        Analytics Core logs a warning and falls back to flat per-object operations (losing
+        atomic `renameFolder`, potentially leaving empty native folders behind on rename or
+        recursive delete, and no longer rejecting file creation over empty native folders).
+    *   **HNS `StorageControlClient` endpoint, proxy, and retry settings:** Like legacy
+        `gcsio` (`GoogleCloudStorageImpl.lazyGetStorageControlClient`), `gcs-analytics-core`
+        currently wires only credentials, `User-Agent`, and `universeDomain` into
+        `StorageControlClient`. Custom endpoints (`fs.gs.storage.root.url`), HTTP proxy
+        settings (`fs.gs.proxy.*`), and custom retry configs do not apply to HNS folder
+        RPCs until wired into `StorageControlSettings` in `gcs-analytics-core`.
+    *   **Requester Pays limitation:** Although `fs.gs.requester.pays.*` is mapped to
+        `user-project`, `gcs-analytics-core 1.8.0` does not propagate `user-project` on
+        object metadata lookups (`getBlob`), bucket lookups/creation, or Storage Control
+        folder RPCs. Do not enable this flag on Requester Pays buckets until an upstream
+        `gcs-analytics-core` release with full `user-project` propagation is pinned.
+    *   **Additional behavioral caveats:** Downscoped delegation tokens are not supported
+        and are rejected when this flag is enabled. `fs.gs.operation.move.enable=false` is
+        ignored because Analytics Core always uses the GCS move API (`moveBlob`) for object
+        renames. `mkdirs` does not honor
+        `fs.gs.create.items.conflict.check.staging.skip.enable` and still checks parent
+        prefixes when conflict checks are enabled.
+    *   **Mapped keys and Analytics Core defaults:** Enabling this flag maps
+        `fs.gs.hierarchical.namespace.folders.enable`, `fs.gs.status.parallel.enable`,
+        `fs.gs.create.items.conflict.check.enable`, `fs.gs.implicit.dir.repair.enable`,
+        `fs.gs.bucket.delete.enable`, `fs.gs.marker.file.pattern`, `fs.gs.batch.threads`
+        (clamped to `1024`), and `fs.gs.max.requests.per.batch`. Analytics Core-only
+        directory options (such as
+        `analytics-core.hierarchical.namespace.recursive-delete.enable`, default `true`)
+        keep their Analytics Core built-in defaults unless explicitly configured.
+
 ### Cloud Storage [Requester Pays](https://cloud.google.com/storage/docs/requester-pays) feature configuration:
 
 **Note:  Requester Pays configurations are effective only if `fs.gs.client.type` is set to `HTTP_API_CLIENT`.**

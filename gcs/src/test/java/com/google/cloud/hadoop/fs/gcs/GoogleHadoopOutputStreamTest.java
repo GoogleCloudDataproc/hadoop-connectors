@@ -38,6 +38,7 @@ import static org.mockito.Mockito.when;
 import com.google.cloud.gcs.analyticscore.client.GcsFileInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsFileSystem;
 import com.google.cloud.gcs.analyticscore.client.GcsItemId;
+import com.google.cloud.gcs.analyticscore.client.GcsItemInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsWriteOptions;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageOutputStream;
 import com.google.cloud.hadoop.gcsio.CreateFileOptions;
@@ -496,6 +497,43 @@ public class GoogleHadoopOutputStreamTest {
     assertThat(lastCreatedAnalyticsItemId).isNotNull();
     assertThat(lastCreatedAnalyticsItemId.getContentGeneration().isPresent()).isTrue();
     assertThat(lastCreatedAnalyticsItemId.getContentGeneration().get()).isEqualTo(123L);
+  }
+
+  @Test
+  public void
+      create_withAnalyticsWriteEnabled_overwriteTrue_existingDirectory_throwsFileAlreadyExists()
+          throws Exception {
+    for (GcsItemInfo.ItemType dirType :
+        new GcsItemInfo.ItemType[] {
+          GcsItemInfo.ItemType.NATIVE_FOLDER,
+          GcsItemInfo.ItemType.PLACEHOLDER_DIRECTORY,
+          GcsItemInfo.ItemType.INFERRED_DIRECTORY
+        }) {
+      lastCreatedAnalyticsItemId = null;
+      GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
+      GoogleHadoopFileSystem analyticsGhfs = createAnalyticsEnabledGhfs(mockStream);
+      GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
+      GcsFileInfo mockDirInfo = mock(GcsFileInfo.class, RETURNS_DEEP_STUBS);
+      when(mockDirInfo.exists()).thenReturn(true);
+      when(mockDirInfo.getItemInfo().getItemType()).thenReturn(dirType);
+      when(mockFs.getFileInfo(any(GcsItemId.class))).thenReturn(mockDirInfo);
+
+      Path dirPath = new Path(analyticsGhfs.getUri().resolve("/existing_dir_" + dirType.name()));
+      CreateFileOptions overwriteOptions =
+          CreateFileOptions.builder().setWriteMode(CreateFileOptions.WriteMode.OVERWRITE).build();
+
+      FileAlreadyExistsException thrown =
+          assertThrows(
+              FileAlreadyExistsException.class,
+              () ->
+                  new GoogleHadoopOutputStream(
+                      analyticsGhfs,
+                      analyticsGhfs.getGcsPath(dirPath),
+                      overwriteOptions,
+                      new FileSystem.Statistics(analyticsGhfs.getScheme())));
+      assertThat(thrown).hasMessageThat().contains("A directory with that name exists");
+      assertThat(lastCreatedAnalyticsItemId).isNull();
+    }
   }
 
   @Test
