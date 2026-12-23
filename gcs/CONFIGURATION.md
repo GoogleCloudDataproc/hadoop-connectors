@@ -90,18 +90,24 @@
 
     Enables a check that ensures that conflicting directories do not exist when
     creating files and conflicting files do not exist when creating directories.
+    When `fs.gs.analytics.core.write.enable` is `true`, this flag controls
+    same-name directory conflict checks during file creation (`getFileInfo` vs
+    `getFileInfoObject`); ancestor-file conflict checks are not performed, and
+    if an object and a directory with the same name already coexist, the object
+    lookup takes precedence.
 
 *   `fs.gs.create.items.conflict.check.staging.skip.enable` (default: `false`)
 
     When `true` (and `fs.gs.create.items.conflict.check.enable` is `true`),
     skips item conflict checks during file and directory creation for or under
     committer staging directories (`_temporary`, `.staging`, `.spark-staging-*`,
-    `.hive-staging*`) and for `_SUCCESS` marker file creation. Target-object
-    `overwrite=false` checks remain enforced; pre-existing file/directory
-    collisions along skipped paths (including ancestor segments above the
-    staging directory such as the output path and its parent directories) are
-    not checked. Only enable when output paths and their parents are known not
-    to collide with existing files.
+    `.hive-staging*`) and for `_SUCCESS` marker file creation (including
+    same-name directory conflict checks when `fs.gs.analytics.core.write.enable`
+    is `true`). Target-object `overwrite=false` checks remain enforced;
+    pre-existing file/directory collisions along skipped paths (including
+    ancestor segments above the staging directory such as the output path and
+    its parent directories) are not checked. Only enable when output paths and
+    their parents are known not to collide with existing files.
 
 *   `fs.gs.glob.algorithm` (default: `CONCURRENT`)
 

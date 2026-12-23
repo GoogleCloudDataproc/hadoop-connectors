@@ -39,6 +39,7 @@ import static org.mockito.Mockito.when;
 import com.google.cloud.gcs.analyticscore.client.GcsFileInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsFileSystem;
 import com.google.cloud.gcs.analyticscore.client.GcsItemId;
+import com.google.cloud.gcs.analyticscore.client.GcsItemInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsWriteOptions;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageOutputStream;
 import com.google.cloud.hadoop.gcsio.CreateFileOptions;
@@ -455,10 +456,10 @@ public class GoogleHadoopOutputStreamTest {
     GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
     GoogleHadoopFileSystem analyticsGhfs = createAnalyticsEnabledGhfs(mockStream);
     GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
-    // Stub getFileInfoObject to return a valid GcsFileInfo (simulating file exists)
+    // Stub getFileInfo to return a valid object GcsFileInfo (simulating file exists)
     GcsFileInfo mockFileInfo = mock(GcsFileInfo.class, RETURNS_DEEP_STUBS);
-    when(mockFileInfo.exists()).thenReturn(true);
-    when(mockFs.getFileInfoObject(any(GcsItemId.class))).thenReturn(mockFileInfo);
+    when(mockFileInfo.getItemInfo().getItemType()).thenReturn(GcsItemInfo.ItemType.OBJECT);
+    when(mockFs.getFileInfo(any(GcsItemId.class))).thenReturn(mockFileInfo);
     Path objectPath = new Path(analyticsGhfs.getUri().resolve("/analytics_exists_error.txt"));
 
     assertThrows(
@@ -469,8 +470,8 @@ public class GoogleHadoopOutputStreamTest {
                 analyticsGhfs.getGcsPath(objectPath),
                 CreateFileOptions.DEFAULT, // overwrite is false by default
                 new FileSystem.Statistics(analyticsGhfs.getScheme())));
-    verify(mockFs).getFileInfoObject(any(GcsItemId.class));
-    verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+    verify(mockFs).getFileInfo(any(GcsItemId.class));
+    verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
   }
 
   @Test
@@ -479,11 +480,11 @@ public class GoogleHadoopOutputStreamTest {
     GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
     GoogleHadoopFileSystem analyticsGhfs = createAnalyticsEnabledGhfs(mockStream);
     GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
-    // Stub getFileInfoObject to return info with generation 123L
+    // Stub getFileInfo to return object info with generation 123L
     GcsFileInfo mockFileInfo = mock(GcsFileInfo.class, RETURNS_DEEP_STUBS);
-    when(mockFileInfo.exists()).thenReturn(true);
+    when(mockFileInfo.getItemInfo().getItemType()).thenReturn(GcsItemInfo.ItemType.OBJECT);
     when(mockFileInfo.getItemInfo().getContentGeneration()).thenReturn(Optional.of(123L));
-    when(mockFs.getFileInfoObject(any(GcsItemId.class))).thenReturn(mockFileInfo);
+    when(mockFs.getFileInfo(any(GcsItemId.class))).thenReturn(mockFileInfo);
     Path objectPath = new Path(analyticsGhfs.getUri().resolve("/analytics_overwrite_gen.txt"));
     CreateFileOptions overwriteOptions =
         CreateFileOptions.builder().setWriteMode(CreateFileOptions.WriteMode.OVERWRITE).build();
@@ -499,8 +500,8 @@ public class GoogleHadoopOutputStreamTest {
     assertThat(lastCreatedAnalyticsItemId).isNotNull();
     assertThat(lastCreatedAnalyticsItemId.getContentGeneration().isPresent()).isTrue();
     assertThat(lastCreatedAnalyticsItemId.getContentGeneration().get()).isEqualTo(123L);
-    verify(mockFs).getFileInfoObject(any(GcsItemId.class));
-    verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+    verify(mockFs).getFileInfo(any(GcsItemId.class));
+    verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
   }
 
   @Test
@@ -519,32 +520,8 @@ public class GoogleHadoopOutputStreamTest {
     fout.close();
 
     assertThat(lastCreatedAnalyticsItemId.getContentGeneration()).isEqualTo(Optional.of(0L));
-    verify(mockFs).getFileInfoObject(any(GcsItemId.class));
-    verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
-  }
-
-  @Test
-  public void create_withAnalyticsWriteEnabled_fileInfoNotExists_doesNotThrowAlreadyExists()
-      throws Exception {
-    GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
-    GoogleHadoopFileSystem analyticsGhfs = createAnalyticsEnabledGhfs(mockStream);
-    GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
-    GcsFileInfo mockFileInfo = mock(GcsFileInfo.class, RETURNS_DEEP_STUBS);
-    when(mockFileInfo.exists()).thenReturn(false);
-    when(mockFs.getFileInfoObject(any(GcsItemId.class))).thenReturn(mockFileInfo);
-    Path objectPath = new Path(analyticsGhfs.getUri().resolve("/analytics_not_exists.txt"));
-
-    GoogleHadoopOutputStream fout =
-        new GoogleHadoopOutputStream(
-            analyticsGhfs,
-            analyticsGhfs.getGcsPath(objectPath),
-            CreateFileOptions.DEFAULT, // overwrite is false by default
-            new FileSystem.Statistics(analyticsGhfs.getScheme()));
-    fout.close();
-
-    assertThat(lastCreatedAnalyticsItemId.getContentGeneration()).isEqualTo(Optional.of(0L));
-    verify(mockFs).getFileInfoObject(any(GcsItemId.class));
-    verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+    verify(mockFs).getFileInfo(any(GcsItemId.class));
+    verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
   }
 
   @Test
@@ -565,8 +542,8 @@ public class GoogleHadoopOutputStreamTest {
     fout.close();
 
     assertThat(lastCreatedAnalyticsItemId.getContentGeneration().isPresent()).isFalse();
-    verify(mockFs).getFileInfoObject(any(GcsItemId.class));
-    verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+    verify(mockFs).getFileInfo(any(GcsItemId.class));
+    verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
   }
 
   @Test
@@ -578,9 +555,9 @@ public class GoogleHadoopOutputStreamTest {
             mockStream, GcsWriteOptions.builder().setBidiWriteEnabled(true).build());
     GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
     GcsFileInfo mockFileInfo = mock(GcsFileInfo.class, RETURNS_DEEP_STUBS);
-    when(mockFileInfo.exists()).thenReturn(true);
+    when(mockFileInfo.getItemInfo().getItemType()).thenReturn(GcsItemInfo.ItemType.OBJECT);
     when(mockFileInfo.getItemInfo().getContentGeneration()).thenReturn(Optional.of(123L));
-    when(mockFs.getFileInfoObject(any(GcsItemId.class))).thenReturn(mockFileInfo);
+    when(mockFs.getFileInfo(any(GcsItemId.class))).thenReturn(mockFileInfo);
     Path objectPath = new Path(analyticsGhfs.getUri().resolve("/analytics_bidi_overwrite.txt"));
     CreateFileOptions overwriteOptions =
         CreateFileOptions.builder().setWriteMode(CreateFileOptions.WriteMode.OVERWRITE).build();
@@ -594,8 +571,8 @@ public class GoogleHadoopOutputStreamTest {
     fout.close();
 
     assertThat(lastCreatedAnalyticsItemId.getContentGeneration().isPresent()).isFalse();
-    verify(mockFs).getFileInfoObject(any(GcsItemId.class));
-    verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+    verify(mockFs).getFileInfo(any(GcsItemId.class));
+    verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
   }
 
   @Test
@@ -607,8 +584,8 @@ public class GoogleHadoopOutputStreamTest {
             mockStream, GcsWriteOptions.builder().setBidiWriteEnabled(true).build());
     GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
     GcsFileInfo mockFileInfo = mock(GcsFileInfo.class, RETURNS_DEEP_STUBS);
-    when(mockFileInfo.exists()).thenReturn(true);
-    when(mockFs.getFileInfoObject(any(GcsItemId.class))).thenReturn(mockFileInfo);
+    when(mockFileInfo.getItemInfo().getItemType()).thenReturn(GcsItemInfo.ItemType.OBJECT);
+    when(mockFs.getFileInfo(any(GcsItemId.class))).thenReturn(mockFileInfo);
     Path objectPath = new Path(analyticsGhfs.getUri().resolve("/analytics_bidi_exists.txt"));
 
     assertThrows(
@@ -619,8 +596,8 @@ public class GoogleHadoopOutputStreamTest {
                 analyticsGhfs.getGcsPath(objectPath),
                 CreateFileOptions.DEFAULT,
                 new FileSystem.Statistics(analyticsGhfs.getScheme())));
-    verify(mockFs).getFileInfoObject(any(GcsItemId.class));
-    verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+    verify(mockFs).getFileInfo(any(GcsItemId.class));
+    verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
   }
 
   @Test
@@ -629,8 +606,8 @@ public class GoogleHadoopOutputStreamTest {
     GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
     GoogleHadoopFileSystem analyticsGhfs = createAnalyticsEnabledGhfs(mockStream);
     GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
-    // Stub getFileInfoObject to throw some other IOException (e.g. Permission Denied)
-    when(mockFs.getFileInfoObject(any(GcsItemId.class)))
+    // Stub getFileInfo to throw some other IOException (e.g. Permission Denied)
+    when(mockFs.getFileInfo(any(GcsItemId.class)))
         .thenThrow(new IOException("Permission denied (mocked)"));
     Path objectPath = new Path(analyticsGhfs.getUri().resolve("/analytics_other_io_error.txt"));
 
@@ -644,30 +621,217 @@ public class GoogleHadoopOutputStreamTest {
                     CreateFileOptions.DEFAULT,
                     new FileSystem.Statistics(analyticsGhfs.getScheme())));
     assertThat(exception).hasMessageThat().contains("Permission denied (mocked)");
+    verify(mockFs).getFileInfo(any(GcsItemId.class));
+    verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
+  }
+
+  @Test
+  public void create_withAnalyticsWriteEnabled_conflictCheckDisabled_usesGetFileInfoObject()
+      throws Exception {
+    GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
+    GoogleCloudStorageFileSystemOptions gcsFsOptions =
+        GoogleCloudStorageFileSystemOptions.builder()
+            .setCloudStorageOptions(
+                InMemoryGoogleCloudStorage.getInMemoryGoogleCloudStorageOptions())
+            .setEnsureNoConflictingItems(false)
+            .build();
+    try (GoogleHadoopFileSystem analyticsGhfs =
+        createAnalyticsEnabledGhfs(mockStream, gcsFsOptions)) {
+      GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
+      Path objectPath = new Path(analyticsGhfs.getUri().resolve("/tbl/part-0"));
+
+      GoogleHadoopOutputStream fout =
+          new GoogleHadoopOutputStream(
+              analyticsGhfs,
+              analyticsGhfs.getGcsPath(objectPath),
+              CreateFileOptions.DEFAULT,
+              new FileSystem.Statistics(analyticsGhfs.getScheme()));
+      fout.close();
+
+      assertThat(lastCreatedAnalyticsItemId.getContentGeneration()).isEqualTo(Optional.of(0L));
+      verify(mockFs).getFileInfoObject(any(GcsItemId.class));
+      verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+    }
+  }
+
+  @Test
+  public void
+      create_withAnalyticsWriteEnabled_stagingSkipEnabled_usesGetFileInfoObjectForStagingPathsOnly()
+          throws Exception {
+    GoogleCloudStorageFileSystemOptions gcsFsOptions =
+        GoogleCloudStorageFileSystemOptions.builder()
+            .setCloudStorageOptions(
+                InMemoryGoogleCloudStorage.getInMemoryGoogleCloudStorageOptions())
+            .setEnsureNoConflictingItems(true)
+            .setSkipConflictCheckForStagingPathsEnabled(true)
+            .build();
+
+    for (String stagingPath :
+        new String[] {
+          "/tbl/_temporary/0/part-0", "/tbl/.spark-staging-1/part-0", "/tbl/_SUCCESS"
+        }) {
+      GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
+      try (GoogleHadoopFileSystem analyticsGhfs =
+          createAnalyticsEnabledGhfs(mockStream, gcsFsOptions)) {
+        GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
+        Path objectPath = new Path(analyticsGhfs.getUri().resolve(stagingPath));
+
+        GoogleHadoopOutputStream fout =
+            new GoogleHadoopOutputStream(
+                analyticsGhfs,
+                analyticsGhfs.getGcsPath(objectPath),
+                CreateFileOptions.DEFAULT,
+                new FileSystem.Statistics(analyticsGhfs.getScheme()));
+        fout.close();
+
+        verify(mockFs).getFileInfoObject(any(GcsItemId.class));
+        verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+      }
+    }
+
+    GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
+    try (GoogleHadoopFileSystem analyticsGhfs =
+        createAnalyticsEnabledGhfs(mockStream, gcsFsOptions)) {
+      GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
+      Path regularPath = new Path(analyticsGhfs.getUri().resolve("/tbl/part-0"));
+
+      GoogleHadoopOutputStream fout =
+          new GoogleHadoopOutputStream(
+              analyticsGhfs,
+              analyticsGhfs.getGcsPath(regularPath),
+              CreateFileOptions.DEFAULT,
+              new FileSystem.Statistics(analyticsGhfs.getScheme()));
+      fout.close();
+
+      verify(mockFs).getFileInfo(any(GcsItemId.class));
+      verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
+    }
+  }
+
+  @Test
+  public void
+      create_withAnalyticsWriteEnabled_ensureNoDirectoryConflictFalse_usesGetFileInfoObject()
+          throws Exception {
+    GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
+    GoogleHadoopFileSystem analyticsGhfs = createAnalyticsEnabledGhfs(mockStream);
+    GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
+    Path objectPath = new Path(analyticsGhfs.getUri().resolve("/tbl/tmp-tail"));
+    CreateFileOptions skipDirConflictOptions =
+        CreateFileOptions.builder().setEnsureNoDirectoryConflict(false).build();
+
+    GoogleHadoopOutputStream fout =
+        new GoogleHadoopOutputStream(
+            analyticsGhfs,
+            analyticsGhfs.getGcsPath(objectPath),
+            skipDirConflictOptions,
+            new FileSystem.Statistics(analyticsGhfs.getScheme()));
+    fout.close();
+
     verify(mockFs).getFileInfoObject(any(GcsItemId.class));
     verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
   }
 
+  @Test
+  public void create_withAnalyticsWriteEnabled_conflictingDirectoryExists_throwsFileAlreadyExists()
+      throws Exception {
+    for (GcsItemInfo.ItemType dirType :
+        new GcsItemInfo.ItemType[] {
+          GcsItemInfo.ItemType.INFERRED_DIRECTORY,
+          GcsItemInfo.ItemType.PLACEHOLDER_DIRECTORY,
+          GcsItemInfo.ItemType.NATIVE_FOLDER
+        }) {
+      for (CreateFileOptions.WriteMode writeMode :
+          new CreateFileOptions.WriteMode[] {
+            CreateFileOptions.WriteMode.CREATE_NEW, CreateFileOptions.WriteMode.OVERWRITE
+          }) {
+        GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
+        GoogleHadoopFileSystem analyticsGhfs = createAnalyticsEnabledGhfs(mockStream);
+        GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
+        GcsFileInfo mockDirInfo = mock(GcsFileInfo.class, RETURNS_DEEP_STUBS);
+        when(mockDirInfo.getItemInfo().getItemType()).thenReturn(dirType);
+        when(mockFs.getFileInfo(any(GcsItemId.class))).thenReturn(mockDirInfo);
+        Path dirPath = new Path(analyticsGhfs.getUri().resolve("/existing_dir"));
+        CreateFileOptions options = CreateFileOptions.builder().setWriteMode(writeMode).build();
+
+        FileAlreadyExistsException exception =
+            assertThrows(
+                FileAlreadyExistsException.class,
+                () ->
+                    new GoogleHadoopOutputStream(
+                        analyticsGhfs,
+                        analyticsGhfs.getGcsPath(dirPath),
+                        options,
+                        new FileSystem.Statistics(analyticsGhfs.getScheme())));
+        assertThat(exception).hasMessageThat().contains("A directory with that name exists");
+        verify(mockFs).getFileInfo(any(GcsItemId.class));
+        verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
+      }
+    }
+  }
+
+  @Test
+  public void create_withAnalyticsWriteEnabled_trailingSlashPath_throwsIOException()
+      throws Exception {
+    GoogleCloudStorageOutputStream mockStream = mock(GoogleCloudStorageOutputStream.class);
+    GoogleHadoopFileSystem analyticsGhfs = createAnalyticsEnabledGhfs(mockStream);
+    GcsFileSystem mockFs = analyticsGhfs.getAnalyticsCoreGcsFs();
+    URI dirUri = analyticsGhfs.getUri().resolve("/trailing_slash_dir/");
+
+    IOException exception =
+        assertThrows(
+            IOException.class,
+            () ->
+                new GoogleHadoopOutputStream(
+                    analyticsGhfs,
+                    dirUri,
+                    CreateFileOptions.DEFAULT,
+                    new FileSystem.Statistics(analyticsGhfs.getScheme())));
+    assertThat(exception)
+        .hasMessageThat()
+        .contains("Cannot create a file whose name looks like a directory");
+    verify(mockFs, never()).getFileInfo(any(GcsItemId.class));
+    verify(mockFs, never()).getFileInfoObject(any(GcsItemId.class));
+  }
+
   private GoogleHadoopFileSystem createAnalyticsEnabledGhfs(
       GoogleCloudStorageOutputStream mockStream) throws IOException {
-    return createAnalyticsEnabledGhfs(mockStream, GcsWriteOptions.builder().build());
+    return createAnalyticsEnabledGhfs(
+        mockStream, GcsWriteOptions.builder().build(), ghfs.getGcsFs());
   }
 
   private GoogleHadoopFileSystem createAnalyticsEnabledGhfs(
       GoogleCloudStorageOutputStream mockStream, GcsWriteOptions baseWriteOptions)
       throws IOException {
+    return createAnalyticsEnabledGhfs(mockStream, baseWriteOptions, ghfs.getGcsFs());
+  }
+
+  private GoogleHadoopFileSystem createAnalyticsEnabledGhfs(
+      GoogleCloudStorageOutputStream mockStream, GoogleCloudStorageFileSystemOptions gcsFsOptions)
+      throws IOException {
+    GoogleCloudStorageFileSystem customGcsFs =
+        new GoogleCloudStorageFileSystemImpl(InMemoryGoogleCloudStorage::new, gcsFsOptions);
+    return createAnalyticsEnabledGhfs(mockStream, GcsWriteOptions.builder().build(), customGcsFs);
+  }
+
+  private GoogleHadoopFileSystem createAnalyticsEnabledGhfs(
+      GoogleCloudStorageOutputStream mockStream,
+      GcsWriteOptions baseWriteOptions,
+      GoogleCloudStorageFileSystem gcsFs)
+      throws IOException {
     GcsFileSystem mockFs = mock(GcsFileSystem.class, RETURNS_DEEP_STUBS);
     when(mockFs.getFileSystemOptions().getGcsClientOptions().getGcsWriteOptions())
         .thenReturn(baseWriteOptions);
     try {
+      when(mockFs.getFileInfo(any(GcsItemId.class)))
+          .thenThrow(new FileNotFoundException("Location does not exist or generation not found"));
       when(mockFs.getFileInfoObject(any(GcsItemId.class)))
           .thenThrow(new FileNotFoundException("Location does not exist or generation not found"));
     } catch (IOException e) {
-      logger.atWarning().withCause(e).log("Failed to stub getFileInfoObject");
+      logger.atWarning().withCause(e).log("Failed to stub getFileInfo / getFileInfoObject");
     }
 
     GoogleHadoopFileSystem analyticsGhfs =
-        new GoogleHadoopFileSystem(ghfs.getGcsFs()) {
+        new GoogleHadoopFileSystem(gcsFs) {
           @Override
           boolean isAnalyticsCoreWriteEnabled() {
             return true;
