@@ -18,13 +18,10 @@ package com.google.cloud.hadoop.fs.gcs.contract;
 
 import com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystem;
 import com.google.cloud.hadoop.gcsio.integration.GoogleCloudStorageTestHelper.TestBucketHelper;
-import java.io.FileNotFoundException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hadoop.conf.Configuration;
-import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.contract.AbstractContractGetFileStatusTest;
 import org.apache.hadoop.fs.contract.AbstractFSContract;
-import org.apache.hadoop.fs.contract.ContractTestUtils;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.runner.RunWith;
@@ -51,21 +48,5 @@ public class TestGoogleContractGetFileStatus extends AbstractContractGetFileStat
   @Override
   protected AbstractFSContract createContract(Configuration conf) {
     return new GoogleContract(conf, TEST_BUCKET_HELPER);
-  }
-
-  /** A recursive listing does not check the path, so a missing path is listed as empty. */
-  @Override
-  public void testListFilesNoDir() throws Throwable {
-    Path missing = path("missing");
-    assertThrows(FileNotFoundException.class, () -> getFileSystem().listFiles(missing, false));
-    assertTrue(ContractTestUtils.toList(getFileSystem().listFiles(missing, true)).isEmpty());
-  }
-
-  /** A recursive listing treats the path as a directory, so a file is listed as empty. */
-  @Override
-  public void testListFilesFileRecursive() throws Throwable {
-    Path file = path("listfilesRecursive");
-    ContractTestUtils.touch(getFileSystem(), file);
-    assertTrue(ContractTestUtils.toList(getFileSystem().listFiles(file, true)).isEmpty());
   }
 }

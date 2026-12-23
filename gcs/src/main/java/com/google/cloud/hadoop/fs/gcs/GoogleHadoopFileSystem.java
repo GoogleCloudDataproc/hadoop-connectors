@@ -1304,14 +1304,17 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
    *
    * <p>When {@code recursive} is {@code true}, lists all objects under {@code hadoopPath/} with a
    * flat prefix listing ({@code delimiter = null}) instead of calling {@link #listStatus(Path)} for
-   * every subdirectory. Only files are returned: directory objects (names ending with {@code /})
-   * are skipped. On non-HNS buckets where both a file {@code p} and objects under {@code p/} exist,
-   * {@code p} is listed as a directory.
+   * every subdirectory. The result depends on what {@code hadoopPath} is:
    *
-   * <p>The recursive listing treats {@code hadoopPath} as a directory and does not check it with
-   * another request. If nothing is under {@code hadoopPath/}, the result is empty, even if {@code
-   * hadoopPath} is a file or does not exist. This differs from {@link FileSystem#listFiles(Path,
-   * boolean)}, which returns the file or throws {@link FileNotFoundException} in these cases.
+   * <ul>
+   *   <li>a directory: all files under it, without directory objects (names ending with {@code /})
+   *   <li>a file: the file itself
+   *   <li>both a file and a directory (possible on non-HNS buckets): the files under the directory
+   *   <li>missing: throws {@link FileNotFoundException}
+   * </ul>
+   *
+   * <p>The path itself is checked only if nothing is under {@code hadoopPath/}, so a directory with
+   * files needs no extra request.
    */
   @Override
   public RemoteIterator<LocatedFileStatus> listFiles(Path hadoopPath, boolean recursive)
@@ -1331,6 +1334,14 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
             hadoopPath,
             traceFactory,
             () -> getGcsFs().listFileInfoForPrefix(dirPrefix, LIST_OPTIONS));
+    if (fileInfos.isEmpty() && !hadoopPath.isRoot()) {
+      // Same as S3A: the path can be a file, an empty directory or missing.
+      FileStatus status = getFileStatus(hadoopPath);
+      if (status.isFile()) {
+        return RemoteIterators.remoteIteratorFromSingleton(
+            new LocatedFileStatus(status, getFileBlockLocations(status, 0, status.getLen())));
+      }
+    }
     String userName = getUgiUserName();
     return RemoteIterators.mappingRemoteIterator(
         RemoteIterators.filteringRemoteIterator(
