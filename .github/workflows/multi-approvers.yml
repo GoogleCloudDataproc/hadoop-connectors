@@ -1,8 +1,8 @@
-name: 'multi-approvers'
+name: 'test-googlers-canary'
 
 on:
   # zizmor: ignore[dangerous-triggers] - Required to access MULTI_APPROVERS_TOKEN on fork PRs; no PR code is checked out
-  pull_request_target:
+  pull_request:
     types:
       - 'opened'
       - 'edited'
