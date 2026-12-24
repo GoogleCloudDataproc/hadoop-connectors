@@ -47,7 +47,8 @@ final class AnalyticsCoreFileInfoAdapter {
       return FileInfo.fromItemInfo(GoogleCloudStorageItemInfo.createNotFound(toResourceId(itemId)));
     }
 
-    GcsItemInfo.ItemType itemType = itemInfo.getItemType();
+    GcsItemInfo.ItemType itemType =
+        checkNotNull(itemInfo.getItemType(), "itemType must not be null");
     switch (itemType) {
       case ROOT:
         return FileInfo.ROOT_INFO;
@@ -155,12 +156,9 @@ final class AnalyticsCoreFileInfoAdapter {
   }
 
   private static String requireObjectName(GcsItemId itemId) {
-    Optional<String> objectName = itemId.getObjectName();
-    checkArgument(
-        objectName.isPresent() && !objectName.get().isEmpty(),
-        "Expected non-empty object name in GcsItemId: %s",
-        itemId);
-    return objectName.get();
+    String objectName = itemId.getObjectName().orElse("");
+    checkArgument(!objectName.isEmpty(), "Expected non-empty object name in GcsItemId: %s", itemId);
+    return objectName;
   }
 
   private static String toDirectoryObjectName(String objectName) {

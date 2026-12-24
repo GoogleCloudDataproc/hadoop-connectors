@@ -344,16 +344,14 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
     boolean directoryOpsEnabled =
         GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.get(config, config::getBoolean);
-    if (directoryOpsEnabled && GCS_PERFORMANCE_CACHE_ENABLE.get(config, config::getBoolean)) {
-      throw new IllegalArgumentException(
-          String.format(
-              "%s cannot be enabled together with %s because Analytics Core directory operations"
-                  + " bypass the legacy performance cache. Disable %s to use Analytics Core"
-                  + " directory operations.",
-              GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.getKey(),
-              GCS_PERFORMANCE_CACHE_ENABLE.getKey(),
-              GCS_PERFORMANCE_CACHE_ENABLE.getKey()));
-    }
+    checkArgument(
+        !directoryOpsEnabled || !GCS_PERFORMANCE_CACHE_ENABLE.get(config, config::getBoolean),
+        "%s cannot be enabled together with %s because Analytics Core directory operations"
+            + " bypass the legacy performance cache. Disable %s to use Analytics Core"
+            + " directory operations.",
+        GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.getKey(),
+        GCS_PERFORMANCE_CACHE_ENABLE.getKey(),
+        GCS_PERFORMANCE_CACHE_ENABLE.getKey());
     analyticsCoreDirectoryOperationsEnabled = directoryOpsEnabled;
 
     if (analyticsCoreDirectoryOperationsEnabled
@@ -1259,20 +1257,23 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
       } catch (FileNotFoundException e) {
         boolean isDir =
             StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ true).isDirectory();
-        throw (FileNotFoundException)
-            new FileNotFoundException(
-                    String.format("%s not found: %s", isDir ? "Directory" : "File", hadoopPath))
-                .initCause(e);
+        FileNotFoundException notFound = newFileNotFoundException(isDir, hadoopPath);
+        notFound.initCause(e);
+        throw notFound;
       }
     } else {
       fileInfo = getGcsFs().getFileInfo(gcsPath);
     }
     if (!fileInfo.exists()) {
-      throw new FileNotFoundException(
-          String.format(
-              "%s not found: %s", fileInfo.isDirectory() ? "Directory" : "File", hadoopPath));
+      throw newFileNotFoundException(fileInfo.isDirectory(), hadoopPath);
     }
     return fileInfo;
+  }
+
+  private static FileNotFoundException newFileNotFoundException(
+      boolean isDirectory, Path hadoopPath) {
+    return new FileNotFoundException(
+        String.format("%s not found: %s", isDirectory ? "Directory" : "File", hadoopPath));
   }
 
   private FileInfo getFileInfoWithHintOrThrow(
@@ -1298,20 +1299,16 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
         }
         fileInfo = AnalyticsCoreFileInfoAdapter.toFileInfo(gcsFileInfo);
       } catch (FileNotFoundException e) {
-        throw (FileNotFoundException)
-            new FileNotFoundException(
-                    String.format(
-                        "%s not found: %s",
-                        resourceId.isDirectory() ? "Directory" : "File", hadoopPath))
-                .initCause(e);
+        FileNotFoundException notFound =
+            newFileNotFoundException(resourceId.isDirectory(), hadoopPath);
+        notFound.initCause(e);
+        throw notFound;
       }
     } else {
       fileInfo = getGcsFs().getFileInfoWithHint(gcsPath, pathTypeHint);
     }
     if (!fileInfo.exists()) {
-      throw new FileNotFoundException(
-          String.format(
-              "%s not found: %s", fileInfo.isDirectory() ? "Directory" : "File", hadoopPath));
+      throw newFileNotFoundException(fileInfo.isDirectory(), hadoopPath);
     }
     return fileInfo;
   }
