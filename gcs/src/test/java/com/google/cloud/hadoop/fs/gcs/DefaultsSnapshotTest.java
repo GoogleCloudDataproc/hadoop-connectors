@@ -74,6 +74,7 @@ public final class DefaultsSnapshotTest {
     assertThat(fsOptions.isCloudLoggingEnabled()).isFalse();
     assertThat(fsOptions.isAnalyticsCoreEnabled()).isFalse();
     assertThat(fsOptions.isAnalyticsCoreWriteEnabled()).isFalse();
+    assertThat(fsOptions.isAnalyticsCoreDirectoryOperationsEnabled()).isFalse();
     assertThat(fsOptions.getMarkerFilePattern()).isNull();
 
     GoogleCloudStorageOptions gcs = fsOptions.getCloudStorageOptions();

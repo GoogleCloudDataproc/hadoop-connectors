@@ -689,6 +689,17 @@ public class GoogleHadoopFileSystemConfiguration {
       new HadoopConfigurationProperty<>("fs.gs.analytics.core.write.enable", false);
 
   /**
+   * Configuration key for enabling GCS Analytics Core directory and metadata operations ({@code
+   * getFileStatus}, {@code getFileStatusWithHint}, {@code listStatus}, {@code mkdirs}, {@code
+   * delete}, {@code rename}, {@code createNonRecursive} parent lookup, and {@code
+   * getFileChecksum}).
+   */
+  public static final HadoopConfigurationProperty<Boolean>
+      GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE =
+          new HadoopConfigurationProperty<>(
+              "fs.gs.analytics.core.directory.operations.enable", false);
+
+  /**
    * Configuration key to delete intermediate temporary source objects during compose operations in
    * Hadoop stream writes (e.g. workflows calling {@code hsync()}), bypassing soft-delete retention.
    * Does not affect regular compose operations such as concat, nor does it apply to {@code
@@ -715,7 +726,9 @@ public class GoogleHadoopFileSystemConfiguration {
         .setCloudLoggingEnabled(GCS_CLOUD_LOGGING_ENABLE.get(config, config::getBoolean))
         .setAnalyticsCoreEnabled(GCS_ANALYTICS_CORE_ENABLE.get(config, config::getBoolean))
         .setAnalyticsCoreWriteEnabled(
-            GCS_ANALYTICS_CORE_WRITE_ENABLE.get(config, config::getBoolean));
+            GCS_ANALYTICS_CORE_WRITE_ENABLE.get(config, config::getBoolean))
+        .setAnalyticsCoreDirectoryOperationsEnabled(
+            GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.get(config, config::getBoolean));
   }
 
   static VectoredReadOptions.Builder getVectoredReadOptionBuilder(Configuration config) {

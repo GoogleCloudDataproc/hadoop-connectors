@@ -33,6 +33,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
+import com.google.common.flogger.GoogleLogger;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -44,6 +45,8 @@ import org.apache.hadoop.util.StringUtils.TraditionalBinaryPrefix;
 
 /** Maps GCS Hadoop Connector configurations to GCS Analytics Core configurations. */
 final class AnalyticsCoreConfigMapper {
+
+  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   static final String PROJECT_ID_KEY = "project-id";
   static final String USER_PROJECT_KEY = "user-project";
@@ -94,6 +97,20 @@ final class AnalyticsCoreConfigMapper {
   static final String SMALL_FILE_FOOTER_PREFETCH_SIZE_KEY =
       "analytics-core.small-file.footer.prefetch.size-bytes";
   static final String READ_CHUNK_SIZE_KEY = "channel.read.chunk-size-bytes";
+  static final String HNS_API_ENABLED_KEY = "analytics-core.hierarchical.namespace.enable";
+  static final String METADATA_LOOKUP_PARALLEL_ENABLED_KEY =
+      "analytics-core.metadata.lookup.parallel.enable";
+  static final String CREATE_ITEMS_CONFLICT_CHECK_ENABLE_KEY =
+      "analytics-core.create.items.conflict.check.enable";
+  static final String AUTO_REPAIR_IMPLICIT_DIRECTORIES_ENABLE_KEY =
+      "analytics-core.implicit.dir.repair.enable";
+  static final String BUCKET_DELETE_ENABLE_KEY = "analytics-core.bucket.delete.enable";
+  static final String MARKER_FILE_PATTERN_KEY = "analytics-core.marker.file.pattern";
+  static final String BATCH_THREADS_KEY = "batch.threads";
+  static final String MAX_REQUESTS_PER_BATCH_KEY = "max.requests.per.batch";
+
+  /** Maximum batch threads accepted by Analytics Core {@code GcsClientOptions}. */
+  static final int MAX_ANALYTICS_CORE_BATCH_THREADS = 1024;
 
   static final int DEFAULT_SMALL_FILE_FOOTER_PREFETCH_SIZE_BYTES = 256 * 1024;
   static final int DEFAULT_RANDOM_READ_MIN_REQUEST_SIZE_BYTES = 4 * 1024;
@@ -237,6 +254,42 @@ final class AnalyticsCoreConfigMapper {
           .build();
 
   /**
+   * Directory and HNS connector keys translated only when {@code
+   * fs.gs.analytics.core.directory.operations.enable} is {@code true}. Scoping these avoids eagerly
+   * compiling legacy {@code fs.gs.marker.file.pattern} values on read/write-only clusters.
+   * Analytics Core-only directory keys (such as {@code
+   * analytics-core.hierarchical.namespace.recursive-delete.enable}) are intentionally omitted so
+   * Analytics Core's built-in defaults apply unless explicitly overridden in native spelling.
+   *
+   * <p>TODO: Wire custom endpoint ({@code fs.gs.storage.root.url}), HTTP proxy ({@code
+   * fs.gs.proxy.*}), and retry settings into {@code StorageControlSettings} in {@code
+   * gcs-analytics-core} for HNS folder RPCs (matching the existing limitation in {@code
+   * GoogleCloudStorageImpl.lazyGetStorageControlClient}).
+   */
+  @VisibleForTesting
+  static final ImmutableMap<String, String> DIRECTORY_OPERATION_KEY_MAPPINGS =
+      ImmutableMap.<String, String>builder()
+          .put(
+              GoogleHadoopFileSystemConfiguration.GCS_HIERARCHICAL_NAMESPACE_ENABLE.getKey(),
+              HNS_API_ENABLED_KEY)
+          .put(
+              GoogleHadoopFileSystemConfiguration.GCS_STATUS_PARALLEL_ENABLE.getKey(),
+              METADATA_LOOKUP_PARALLEL_ENABLED_KEY)
+          .put(
+              GoogleHadoopFileSystemConfiguration.GCS_CREATE_ITEMS_CONFLICT_CHECK_ENABLE.getKey(),
+              CREATE_ITEMS_CONFLICT_CHECK_ENABLE_KEY)
+          .put(
+              GoogleHadoopFileSystemConfiguration.GCS_REPAIR_IMPLICIT_DIRECTORIES_ENABLE.getKey(),
+              AUTO_REPAIR_IMPLICIT_DIRECTORIES_ENABLE_KEY)
+          .put(
+              GoogleHadoopFileSystemConfiguration.GCE_BUCKET_DELETE_ENABLE.getKey(),
+              BUCKET_DELETE_ENABLE_KEY)
+          .put(
+              GoogleHadoopFileSystemConfiguration.GCS_MARKER_FILE_PATTERN.getKey(),
+              MARKER_FILE_PATTERN_KEY)
+          .build();
+
+  /**
    * Connector keys read with {@link Configuration#getLongBytes}, whose values may carry a binary
    * prefix (e.g. {@code 8m}, as set by Hadoop 3.5's {@code core-default.xml}) and must be converted
    * to a plain byte count before being handed to Analytics Core.
@@ -318,6 +371,8 @@ final class AnalyticsCoreConfigMapper {
     HADOOP_TO_ANALYTICS_CORE_KEY_MAPPINGS.forEach(
         (hadoopKey, analyticsKey) ->
             mapAndRemoveSource(hadoopKey, mappedProperties, prefix + analyticsKey));
+
+    mapDirectoryOperationConfigs(config, mappedProperties, prefix);
 
     // Handle requester pays project ID: when enabled, use fs.gs.requester.pays.project.id if set,
     // otherwise fallback to fs.gs.project.id
@@ -492,6 +547,86 @@ final class AnalyticsCoreConfigMapper {
     checkArgument(
         maxRetries >= 0, "Invalid value %s for key %s: must be non-negative", maxRetries, key);
     return maxRetries;
+  }
+
+  /**
+   * Maps directory, HNS, and batch connector settings only when {@code
+   * fs.gs.analytics.core.directory.operations.enable} is {@code true}. When disabled, removes swept
+   * batch keys ({@code fs.gs.batch.threads}, {@code fs.gs.max.requests.per.batch}) and
+   * connector-spelled directory keys so upgrading Analytics Core cannot break read/write-only
+   * clusters with legacy batch or regex values.
+   */
+  private static void mapDirectoryOperationConfigs(
+      Configuration config, Map<String, String> map, String prefix) {
+    map.remove(
+        GoogleHadoopFileSystemConfiguration.GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE
+            .getKey());
+    boolean directoryOpsEnabled =
+        GoogleHadoopFileSystemConfiguration.GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.get(
+            config, config::getBoolean);
+    if (!directoryOpsEnabled) {
+      DIRECTORY_OPERATION_KEY_MAPPINGS.keySet().forEach(map::remove);
+      map.remove(GoogleHadoopFileSystemConfiguration.GCS_BATCH_THREADS.getKey());
+      map.remove(prefix + BATCH_THREADS_KEY);
+      map.remove(GoogleHadoopFileSystemConfiguration.GCS_MAX_REQUESTS_PER_BATCH.getKey());
+      map.remove(prefix + MAX_REQUESTS_PER_BATCH_KEY);
+      return;
+    }
+
+    DIRECTORY_OPERATION_KEY_MAPPINGS.forEach(
+        (hadoopKey, analyticsKey) -> mapAndRemoveSource(hadoopKey, map, prefix + analyticsKey));
+    mapBatchConfigs(config, map, prefix);
+  }
+
+  private static void mapBatchConfigs(
+      Configuration config, Map<String, String> map, String prefix) {
+    String batchThreadsKey = GoogleHadoopFileSystemConfiguration.GCS_BATCH_THREADS.getKey();
+    map.remove(batchThreadsKey);
+    map.remove(prefix + BATCH_THREADS_KEY);
+    if (config.get(batchThreadsKey) != null) {
+      int batchThreads =
+          parseBatchInt(config, GoogleHadoopFileSystemConfiguration.GCS_BATCH_THREADS);
+      checkArgument(
+          batchThreads >= 0,
+          "Invalid value %s for key %s: must be non-negative",
+          batchThreads,
+          batchThreadsKey);
+      if (batchThreads > MAX_ANALYTICS_CORE_BATCH_THREADS) {
+        logger.atWarning().log(
+            "%s=%d exceeds Analytics Core maximum %d; clamping to %d",
+            batchThreadsKey,
+            batchThreads,
+            MAX_ANALYTICS_CORE_BATCH_THREADS,
+            MAX_ANALYTICS_CORE_BATCH_THREADS);
+        batchThreads = MAX_ANALYTICS_CORE_BATCH_THREADS;
+      }
+      map.put(prefix + BATCH_THREADS_KEY, String.valueOf(batchThreads));
+    }
+
+    String maxRequestsKey = GoogleHadoopFileSystemConfiguration.GCS_MAX_REQUESTS_PER_BATCH.getKey();
+    map.remove(maxRequestsKey);
+    map.remove(prefix + MAX_REQUESTS_PER_BATCH_KEY);
+    if (config.get(maxRequestsKey) != null) {
+      int maxRequestsPerBatch =
+          parseBatchInt(config, GoogleHadoopFileSystemConfiguration.GCS_MAX_REQUESTS_PER_BATCH);
+      checkArgument(
+          maxRequestsPerBatch >= 1,
+          "Invalid value %s for key %s: must be positive",
+          maxRequestsPerBatch,
+          maxRequestsKey);
+      map.put(prefix + MAX_REQUESTS_PER_BATCH_KEY, String.valueOf(maxRequestsPerBatch));
+    }
+  }
+
+  private static int parseBatchInt(
+      Configuration config, HadoopConfigurationProperty<Integer> property) {
+    String key = property.getKey();
+    try {
+      return property.get(config, config::getInt);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(
+          String.format("Invalid integer value '%s' for key %s", config.get(key), key), e);
+    }
   }
 
   private static void putDefaultIfBlank(Map<String, String> map, String key, String defaultValue) {

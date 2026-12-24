@@ -18,6 +18,7 @@ package com.google.cloud.hadoop.fs.gcs;
 
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.BLOCK_SIZE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.DELEGATION_TOKEN_BINDING_CLASS;
+import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_ANALYTICS_CORE_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_ANALYTICS_CORE_WRITE_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_APPLICATION_NAME_SUFFIX;
@@ -25,9 +26,12 @@ import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_CONFIG_PREFIX;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_FILE_CHECKSUM_TYPE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_GLOB_ALGORITHM;
+import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_HIERARCHICAL_NAMESPACE_ENABLE;
+import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_HNS_OPTIMIZATION_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_LAZY_INITIALIZATION_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_OPERATION_TRACE_LOG_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_OUTPUT_STREAM_SYNC_MIN_INTERVAL;
+import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_PERFORMANCE_CACHE_ENABLE;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.GCS_WORKING_DIRECTORY;
 import static com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystemConfiguration.PERMISSIONS_TO_REPORT;
 import static com.google.cloud.hadoop.util.HadoopCredentialsConfiguration.CLOUD_PLATFORM_SCOPE;
@@ -45,6 +49,7 @@ import com.google.cloud.gcs.analyticscore.client.GcsFileSystem;
 import com.google.cloud.gcs.analyticscore.client.GcsFileSystemImpl;
 import com.google.cloud.gcs.analyticscore.client.GcsFileSystemOptions;
 import com.google.cloud.gcs.analyticscore.client.GcsItemId;
+import com.google.cloud.gcs.analyticscore.client.GcsRenameOptions;
 import com.google.cloud.gcs.analyticscore.client.GcsWriteOptions;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageInputStream;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageOutputStream;
@@ -184,6 +189,8 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   private static final String OBJECT_FIELDS = "bucket,name,size,updated";
   private static final ListFileOptions LIST_OPTIONS =
       ListFileOptions.DEFAULT.toBuilder().setFields(OBJECT_FIELDS).build();
+  private static final GcsRenameOptions HADOOP_RENAME_OPTIONS =
+      GcsRenameOptions.builder().setMoveIntoExistingDirectory(true).build();
   private static final String XATTR_KEY_PREFIX = "GHFS_XATTR_";
   // Use empty array as null value because GCS API already uses null value to remove metadata key
   private static final byte[] XATTR_NULL_VALUE = new byte[0];
@@ -243,6 +250,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
   private boolean gcsFsInitialized = false;
   private boolean vectoredIOInitialized = false;
+  private boolean analyticsCoreDirectoryOperationsEnabled = false;
   /**
    * Current working directory; overridden in initialize() if {@link
    * GoogleHadoopFileSystemConfiguration#GCS_WORKING_DIRECTORY} is set.
@@ -303,6 +311,17 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
     initializeGcsFs(gcsfs);
   }
 
+  /**
+   * Constructs an instance of GoogleHadoopFileSystem using the provided legacy and Analytics Core
+   * filesystems; initialize() will not re-initialize either instance.
+   */
+  @VisibleForTesting
+  GoogleHadoopFileSystem(GoogleCloudStorageFileSystem gcsfs, GcsFileSystem analyticsCoreGcsFs) {
+    this(gcsfs);
+    this.analyticsCoreGcsFs =
+        checkNotNull(analyticsCoreGcsFs, "analyticsCoreGcsFs must not be null");
+  }
+
   @Override
   public void initialize(URI path, Configuration config) throws IOException {
     logger.atFiner().log("initialize(path: %s, config: %s)", path, config);
@@ -323,11 +342,53 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
     // be sufficient (and is required) for the delegation token binding initialization.
     setConf(config);
 
+    boolean directoryOpsEnabled =
+        GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.get(config, config::getBoolean);
+    checkArgument(
+        !directoryOpsEnabled || !GCS_PERFORMANCE_CACHE_ENABLE.get(config, config::getBoolean),
+        "%s cannot be enabled together with %s because Analytics Core directory operations"
+            + " bypass the legacy performance cache. Disable %s to use Analytics Core"
+            + " directory operations.",
+        GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.getKey(),
+        GCS_PERFORMANCE_CACHE_ENABLE.getKey(),
+        GCS_PERFORMANCE_CACHE_ENABLE.getKey());
+    analyticsCoreDirectoryOperationsEnabled = directoryOpsEnabled;
+
+    if (analyticsCoreDirectoryOperationsEnabled
+        && GCS_HIERARCHICAL_NAMESPACE_ENABLE.get(config, config::getBoolean)) {
+      if (!GCS_HNS_OPTIMIZATION_ENABLE.get(config, config::getBoolean)) {
+        logger.atWarning().log(
+            "%s is enabled with %s=true while %s=false; Analytics Core uses native HNS folder APIs"
+                + " without placeholder objects (older legacy connectors with %s=false will not see"
+                + " empty native folders) and requires storage.buckets.get permission to detect HNS"
+                + " buckets (401/403 falls back to flat per-object operations).",
+            GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.getKey(),
+            GCS_HIERARCHICAL_NAMESPACE_ENABLE.getKey(),
+            GCS_HNS_OPTIMIZATION_ENABLE.getKey(),
+            GCS_HNS_OPTIMIZATION_ENABLE.getKey());
+      } else {
+        logger.atWarning().log(
+            "%s is enabled with %s=true; Analytics Core detects HNS buckets via storage.buckets.get"
+                + " (401/403 falls back to flat per-object operations without atomic renameFolder).",
+            GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.getKey(),
+            GCS_HIERARCHICAL_NAMESPACE_ENABLE.getKey());
+      }
+    }
+
     if (GCS_CLOUD_LOGGING_ENABLE.get(getConf(), getConf()::getBoolean)) {
       initializeCloudLogger(config);
     }
 
     globAlgorithm = GCS_GLOB_ALGORITHM.get(config, config::getEnum);
+    if (analyticsCoreDirectoryOperationsEnabled && globAlgorithm != GlobAlgorithm.DEFAULT) {
+      logger.atWarning().log(
+          "%s is enabled; overriding %s=%s to %s so globStatus routes through Analytics Core.",
+          GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.getKey(),
+          GCS_GLOB_ALGORITHM.getKey(),
+          globAlgorithm,
+          GlobAlgorithm.DEFAULT);
+      globAlgorithm = GlobAlgorithm.DEFAULT;
+    }
     checksumType = GCS_FILE_CHECKSUM_TYPE.get(config, config::getEnum);
     defaultBlockSize = BLOCK_SIZE.get(config, config::getLongBytes);
     reportedPermissions = new FsPermission(PERMISSIONS_TO_REPORT.get(config, config::get));
@@ -403,7 +464,9 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
     if (gcsFsSupplier == null) {
       // TODO(user): Initialize analyticsCoreGcsFs lazily when GCS_LAZY_INITIALIZATION_ENABLE is
       // true, to avoid eager initialization.
-      if (isAnalyticsCoreEnabled() || isAnalyticsCoreWriteEnabled()) {
+      if (isAnalyticsCoreEnabled()
+          || isAnalyticsCoreWriteEnabled()
+          || isAnalyticsCoreDirectoryOperationsEnabled()) {
         analyticsCoreGcsFs = createAnalyticsGcsFs(config);
       }
       if (GCS_LAZY_INITIALIZATION_ENABLE.get(config, config::getBoolean)) {
@@ -516,11 +579,12 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
     }
     throw new IOException(
         String.format(
-            "Analytics Core (%s / %s) does not support %s access tokens, which would be silently"
-                + " broadened to the provider's full scope. Disable Analytics Core or configure an"
-                + " %s that issues %s tokens.",
+            "Analytics Core (%s / %s / %s) does not support %s access tokens, which would be"
+                + " silently broadened to the provider's full scope. Disable Analytics Core or"
+                + " configure an %s that issues %s tokens.",
             GCS_ANALYTICS_CORE_ENABLE.getKey(),
             GCS_ANALYTICS_CORE_WRITE_ENABLE.getKey(),
+            GCS_ANALYTICS_CORE_DIRECTORY_OPERATIONS_ENABLE.getKey(),
             AccessTokenType.DOWNSCOPED,
             AccessTokenProvider.class.getSimpleName(),
             AccessTokenType.GENERIC));
@@ -858,9 +922,11 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
           // incrementStatistic(GhfsStatistic.INVOCATION_CREATE_NON_RECURSIVE);
 
-          URI gcsPath = getGcsPath(checkNotNull(hadoopPath, "hadoopPath must not be null"));
+          checkNotNull(hadoopPath, "hadoopPath must not be null");
+          checkOpen();
+          URI gcsPath = getGcsPath(hadoopPath);
           URI parentGcsPath = UriPaths.getParentPath(gcsPath);
-          if (!getGcsFs().getFileInfo(parentGcsPath).exists()) {
+          if (!parentExists(parentGcsPath)) {
             GoogleCloudStorageEventBus.postOnException();
             throw new FileNotFoundException(
                 String.format(
@@ -899,11 +965,14 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
             logger.atFiner().log("rename(src: %s, dst: %s): false [src is a root]", src, dst);
             return false;
           }
+          boolean useAnalyticsCore = useAnalyticsCoreDirectoryOps();
           try {
-            renameInternal(src, dst);
+            renameInternal(src, dst, useAnalyticsCore);
           } catch (IOException e) {
             GoogleCloudStorageEventBus.postOnException();
-            if (ApiErrorExtractor.INSTANCE.requestFailure(e)) {
+            if (useAnalyticsCore
+                ? !AnalyticsCoreErrorClassifier.shouldReturnFalseOnRename(e)
+                : ApiErrorExtractor.INSTANCE.requestFailure(e)) {
               throw e;
             }
             logger.atFiner().withCause(e).log("rename(src: %s, dst: %s): false [failed]", src, dst);
@@ -973,13 +1042,20 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
             checkOpen();
 
             URI gcsPath = getGcsPath(hadoopPath);
+            boolean useAnalyticsCore = useAnalyticsCoreDirectoryOps();
             try {
-              getGcsFs().delete(gcsPath, recursive);
+              if (useAnalyticsCore) {
+                analyticsCoreGcsFs.delete(gcsPath, recursive);
+              } else {
+                getGcsFs().delete(gcsPath, recursive);
+              }
             } catch (DirectoryNotEmptyException e) {
               throw e;
             } catch (IOException e) {
               GoogleCloudStorageEventBus.postOnException();
-              if (ApiErrorExtractor.INSTANCE.requestFailure(e)) {
+              if (useAnalyticsCore
+                  ? !AnalyticsCoreErrorClassifier.shouldReturnFalseOnDelete(e)
+                  : ApiErrorExtractor.INSTANCE.requestFailure(e)) {
                 throw e;
               }
               logger.atFiner().withCause(e).log(
@@ -1021,7 +1097,11 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
           List<FileStatus> status;
 
           try {
-            List<FileInfo> fileInfos = getGcsFs().listFileInfo(gcsPath, LIST_OPTIONS);
+            List<FileInfo> fileInfos =
+                useAnalyticsCoreDirectoryOps()
+                    ? AnalyticsCoreFileInfoAdapter.toFileInfos(
+                        analyticsCoreGcsFs.listFileInfo(gcsPath))
+                    : getGcsFs().listFileInfo(gcsPath, LIST_OPTIONS);
             status = new ArrayList<>(fileInfos.size());
             String userName = getUgiUserName();
             for (FileInfo fileInfo : fileInfos) {
@@ -1091,7 +1171,11 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
           URI gcsPath = getGcsPath(hadoopPath);
           try {
-            getGcsFs().mkdirs(gcsPath);
+            if (useAnalyticsCoreDirectoryOps()) {
+              analyticsCoreGcsFs.mkdirs(gcsPath);
+            } else {
+              getGcsFs().mkdirs(gcsPath);
+            }
           } catch (java.nio.file.FileAlreadyExistsException faee) {
             GoogleCloudStorageEventBus.postOnException();
             // Need to convert to the Hadoop flavor of FileAlreadyExistsException.
@@ -1125,12 +1209,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
           checkOpen();
 
           URI gcsPath = getGcsPath(hadoopPath);
-          FileInfo fileInfo = getGcsFs().getFileInfo(gcsPath);
-          if (!fileInfo.exists()) {
-            throw new FileNotFoundException(
-                String.format(
-                    "%s not found: %s", fileInfo.isDirectory() ? "Directory" : "File", hadoopPath));
-          }
+          FileInfo fileInfo = getFileInfoOrThrow(gcsPath, hadoopPath);
           String userName = getUgiUserName();
           return getGoogleHadoopFileStatus(fileInfo, userName);
         });
@@ -1164,15 +1243,85 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
           }
 
           URI gcsPath = getGcsPath(hadoopPath);
-          FileInfo fileInfo = getGcsFs().getFileInfoWithHint(gcsPath, pathTypeHint);
-          if (!fileInfo.exists()) {
-            throw new FileNotFoundException(
-                String.format(
-                    "%s not found: %s", fileInfo.isDirectory() ? "Directory" : "File", hadoopPath));
-          }
+          FileInfo fileInfo = getFileInfoWithHintOrThrow(gcsPath, hadoopPath, pathTypeHint);
           String userName = getUgiUserName();
           return getGoogleHadoopFileStatus(fileInfo, userName);
         });
+  }
+
+  private FileInfo getFileInfoOrThrow(URI gcsPath, Path hadoopPath) throws IOException {
+    FileInfo fileInfo;
+    if (useAnalyticsCoreDirectoryOps()) {
+      try {
+        fileInfo = AnalyticsCoreFileInfoAdapter.toFileInfo(analyticsCoreGcsFs.getFileInfo(gcsPath));
+      } catch (FileNotFoundException e) {
+        boolean isDir =
+            StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ true).isDirectory();
+        FileNotFoundException notFound = newFileNotFoundException(isDir, hadoopPath);
+        notFound.initCause(e);
+        throw notFound;
+      }
+    } else {
+      fileInfo = getGcsFs().getFileInfo(gcsPath);
+    }
+    if (!fileInfo.exists()) {
+      throw newFileNotFoundException(fileInfo.isDirectory(), hadoopPath);
+    }
+    return fileInfo;
+  }
+
+  private static FileNotFoundException newFileNotFoundException(
+      boolean isDirectory, Path hadoopPath) {
+    return new FileNotFoundException(
+        String.format("%s not found: %s", isDirectory ? "Directory" : "File", hadoopPath));
+  }
+
+  private FileInfo getFileInfoWithHintOrThrow(
+      URI gcsPath, Path hadoopPath, GoogleCloudStorageFileSystemImpl.PathTypeHint pathTypeHint)
+      throws IOException {
+    FileInfo fileInfo;
+    if (useAnalyticsCoreDirectoryOps()) {
+      StorageResourceId resourceId =
+          StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ true);
+      try {
+        GcsFileInfo gcsFileInfo;
+        if (pathTypeHint == GoogleCloudStorageFileSystemImpl.PathTypeHint.FILE
+            && !resourceId.isRoot()
+            && !resourceId.isBucket()
+            && !resourceId.isDirectory()) {
+          try {
+            gcsFileInfo = analyticsCoreGcsFs.getFileInfoObject(gcsPath);
+          } catch (FileNotFoundException objectNotFound) {
+            gcsFileInfo = analyticsCoreGcsFs.getFileInfo(UriPaths.toDirectory(gcsPath));
+          }
+        } else {
+          gcsFileInfo = analyticsCoreGcsFs.getFileInfo(gcsPath);
+        }
+        fileInfo = AnalyticsCoreFileInfoAdapter.toFileInfo(gcsFileInfo);
+      } catch (FileNotFoundException e) {
+        FileNotFoundException notFound =
+            newFileNotFoundException(resourceId.isDirectory(), hadoopPath);
+        notFound.initCause(e);
+        throw notFound;
+      }
+    } else {
+      fileInfo = getGcsFs().getFileInfoWithHint(gcsPath, pathTypeHint);
+    }
+    if (!fileInfo.exists()) {
+      throw newFileNotFoundException(fileInfo.isDirectory(), hadoopPath);
+    }
+    return fileInfo;
+  }
+
+  private boolean parentExists(URI parentGcsPath) throws IOException {
+    if (useAnalyticsCoreDirectoryOps()) {
+      try {
+        return analyticsCoreGcsFs.getFileInfo(parentGcsPath).exists();
+      } catch (FileNotFoundException e) {
+        return false;
+      }
+    }
+    return getGcsFs().getFileInfo(parentGcsPath).exists();
   }
 
   private GoogleCloudStorageFileSystemImpl.PathTypeHint getHint(Configuration hint, Path path) {
@@ -1271,12 +1420,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
       this.checkOpen();
 
       URI gcsPath = getGcsPath(hadoopPath);
-      FileInfo fileInfo = getGcsFs().getFileInfo(gcsPath);
-      if (!fileInfo.exists()) {
-        throw new FileNotFoundException(
-            String.format(
-                "%s not found: %s", fileInfo.isDirectory() ? "Directory" : "File", hadoopPath));
-      }
+      FileInfo fileInfo = getFileInfoOrThrow(gcsPath, hadoopPath);
       FileChecksum checksum = getFileChecksum(checksumType, fileInfo);
       logger.atFiner().log(
           "getFileChecksum(hadoopPath: %s [gcsPath: %s]): %s", hadoopPath, gcsPath, checksum);
@@ -1676,6 +1820,10 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
    * @throws IOException if an error occurs.
    */
   void renameInternal(Path src, Path dst) throws IOException {
+    renameInternal(src, dst, useAnalyticsCoreDirectoryOps());
+  }
+
+  private void renameInternal(Path src, Path dst, boolean useAnalyticsCore) throws IOException {
     checkArgument(src != null, "src must not be null");
     checkArgument(dst != null, "dst must not be null");
 
@@ -1683,7 +1831,11 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
     URI srcPath = getGcsPath(src);
     URI dstPath = getGcsPath(dst);
-    getGcsFs().rename(srcPath, dstPath);
+    if (useAnalyticsCore) {
+      analyticsCoreGcsFs.rename(srcPath, dstPath, HADOOP_RENAME_OPTIONS);
+    } else {
+      getGcsFs().rename(srcPath, dstPath);
+    }
 
     logger.atFiner().log("rename(src: %s, dst: %s): true", src, dst);
   }
@@ -2003,6 +2155,21 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   /** Checks if Analytics Core write path is enabled. */
   boolean isAnalyticsCoreWriteEnabled() {
     return GCS_ANALYTICS_CORE_WRITE_ENABLE.get(getConf(), getConf()::getBoolean);
+  }
+
+  /** Checks if Analytics Core directory and metadata operations are enabled. */
+  boolean isAnalyticsCoreDirectoryOperationsEnabled() {
+    return analyticsCoreDirectoryOperationsEnabled;
+  }
+
+  /**
+   * Returns {@code true} when directory and metadata operations should route through Analytics
+   * Core. Guards on a non-null {@code analyticsCoreGcsFs} so test instances constructed via {@link
+   * #GoogleHadoopFileSystem(GoogleCloudStorageFileSystem)} continue using their injected {@code
+   * gcsio} filesystem.
+   */
+  boolean useAnalyticsCoreDirectoryOps() {
+    return isAnalyticsCoreDirectoryOperationsEnabled() && analyticsCoreGcsFs != null;
   }
 
   public Supplier<VectoredIOImpl> getVectoredIOSupplier() {
