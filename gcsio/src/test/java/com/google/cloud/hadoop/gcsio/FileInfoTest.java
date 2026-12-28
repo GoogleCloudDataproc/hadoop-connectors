@@ -22,6 +22,7 @@ import static com.google.common.truth.Truth.assertThat;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.testing.EqualsTester;
 import com.google.common.truth.Correspondence;
+import com.google.storage.control.v2.Folder;
 import java.net.URI;
 import java.util.Arrays;
 import org.junit.Test;
@@ -56,6 +57,95 @@ public class FileInfoTest {
         .<byte[], byte[]>comparingValuesUsing(Correspondence.from(Arrays::equals, "Arrays.equals"))
         .containsExactly("foo-meta", new byte[] {5, 66, 56});
     assertThat(fileInfo.getItemInfo()).isEqualTo(itemInfo);
+  }
+
+  private static GoogleCloudStorageItemInfo objectInfo(
+      StorageResourceId id, long contentGeneration) {
+    return GoogleCloudStorageItemInfo.createObject(
+        id,
+        /* creationTime= */ 10L,
+        /* modificationTime= */ 15L,
+        /* size= */ 200L,
+        "text/plain",
+        /* contentEncoding= */ null,
+        /* metadata= */ null,
+        contentGeneration,
+        /* metaGeneration= */ 2L,
+        /* verificationAttributes= */ null);
+  }
+
+  @Test
+  public void getGenerationId_returnsContentGenerationWhenPositive() {
+    FileInfo fileInfo =
+        FileInfo.fromItemInfo(
+            objectInfo(new StorageResourceId("foo-test-bucket", "bar/test/object"), 312432L));
+    assertThat(fileInfo.getGenerationId()).isEqualTo(312432L);
+
+    FileInfo fileInfoWithZeroResourceGen =
+        FileInfo.fromItemInfo(
+            objectInfo(
+                new StorageResourceId("foo-test-bucket", "bar/test/object", /* generationId= */ 0L),
+                312432L));
+    assertThat(fileInfoWithZeroResourceGen.getGenerationId()).isEqualTo(312432L);
+
+    FileInfo fileInfoWithExplicitResourceGen =
+        FileInfo.fromItemInfo(
+            objectInfo(
+                new StorageResourceId(
+                    "foo-test-bucket", "bar/test/object", /* generationId= */ 99L),
+                312432L));
+    assertThat(fileInfoWithExplicitResourceGen.getGenerationId()).isEqualTo(312432L);
+  }
+
+  @Test
+  public void getGenerationId_returnsUnknownWhenContentGenerationIsZero() {
+    StorageResourceId objectId = new StorageResourceId("foo-test-bucket", "bar/test/object");
+    StorageResourceId dirId = new StorageResourceId("foo-test-bucket", "bar/dir/");
+    StorageResourceId bucketId = new StorageResourceId("foo-test-bucket");
+
+    assertThat(
+            FileInfo.fromItemInfo(GoogleCloudStorageItemInfo.createNotFound(objectId))
+                .getGenerationId())
+        .isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
+    assertThat(
+            FileInfo.fromItemInfo(GoogleCloudStorageItemInfo.createInferredDirectory(dirId))
+                .getGenerationId())
+        .isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
+    assertThat(
+            FileInfo.fromItemInfo(
+                    GoogleCloudStorageItemInfo.createFolder(
+                        dirId, Folder.newBuilder().setMetageneration(3L).build()))
+                .getGenerationId())
+        .isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
+    assertThat(
+            FileInfo.fromItemInfo(
+                    GoogleCloudStorageItemInfo.createBucket(
+                        bucketId,
+                        /* creationTime= */ 10L,
+                        /* modificationTime= */ 15L,
+                        "US",
+                        "STANDARD"))
+                .getGenerationId())
+        .isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
+    assertThat(FileInfo.ROOT_INFO.getGenerationId())
+        .isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
+    assertThat(FileInfo.fromItemInfo(objectInfo(objectId, 0L)).getGenerationId())
+        .isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
+  }
+
+  @Test
+  public void getGenerationId_fallsBackToResourceIdWhenContentGenerationIsNotPositive() {
+    StorageResourceId explicitResourceGenId =
+        new StorageResourceId("foo-test-bucket", "bar/test/object", /* generationId= */ 99L);
+    assertThat(FileInfo.fromItemInfo(objectInfo(explicitResourceGenId, 0L)).getGenerationId())
+        .isEqualTo(99L);
+    assertThat(FileInfo.fromItemInfo(objectInfo(explicitResourceGenId, -1L)).getGenerationId())
+        .isEqualTo(99L);
+
+    StorageResourceId unsetResourceGenId =
+        new StorageResourceId("foo-test-bucket", "bar/test/object");
+    assertThat(FileInfo.fromItemInfo(objectInfo(unsetResourceGenId, -1L)).getGenerationId())
+        .isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
   }
 
   @Test

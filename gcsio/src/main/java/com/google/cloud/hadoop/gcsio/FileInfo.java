@@ -137,9 +137,13 @@ public class FileInfo {
     return itemInfo;
   }
 
-  /** Returns the generation ID of the file. */
+  /**
+   * Returns the item's content generation when positive, or falls back to the underlying resource
+   * ID generation ({@link StorageResourceId#UNKNOWN_GENERATION_ID} when unset).
+   */
   public long getGenerationId() {
-    return itemInfo.getResourceId().getGenerationId();
+    long contentGeneration = itemInfo.getContentGeneration();
+    return contentGeneration > 0 ? contentGeneration : itemInfo.getResourceId().getGenerationId();
   }
 
   /** Gets string representation of this instance. */

@@ -179,9 +179,10 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   /** The version returned when one cannot be found in properties. */
   static final String UNKNOWN_VERSION = "0.0.0";
 
-  // Request only object fields that are used in Hadoop FileStatus:
+  // Request only object fields that are used in Hadoop FileStatus, plus generation so that
+  // streams opened from a listed FileStatus read the listed object generation:
   // https://cloud.google.com/storage/docs/json_api/v1/objects#resource-representations
-  private static final String OBJECT_FIELDS = "bucket,name,size,updated";
+  private static final String OBJECT_FIELDS = "bucket,name,size,updated,generation";
   private static final ListFileOptions LIST_OPTIONS =
       ListFileOptions.DEFAULT.toBuilder().setFields(OBJECT_FIELDS).build();
   private static final String XATTR_KEY_PREFIX = "GHFS_XATTR_";
