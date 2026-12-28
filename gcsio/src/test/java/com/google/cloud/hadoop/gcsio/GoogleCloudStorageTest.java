@@ -970,6 +970,23 @@ public class GoogleCloudStorageTest {
         .inOrder();
   }
 
+  @Test
+  public void createEmptyObject_retriesTransientServerErrors() throws IOException {
+    MockHttpTransport transport =
+        mockTransport(
+            jsonErrorResponse(ErrorResponses.SERVER_ERROR),
+            jsonErrorResponse(ErrorResponses.SERVER_ERROR),
+            jsonDataResponse(newStorageObject(BUCKET_NAME, OBJECT_NAME)));
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(GCS_OPTIONS, transport, trackingRequestInitializerWithRetries);
+
+    gcs.createEmptyObject(RESOURCE_ID, CreateObjectOptions.DEFAULT_OVERWRITE);
+
+    String request = uploadRequestString(BUCKET_NAME, OBJECT_NAME, /* generationId= */ null);
+    assertThat(trackingRequestInitializerWithRetries.getAllRequestStrings())
+        .containsExactly(request, request, request);
+  }
+
   /** Test argument sanitization for GoogleCloudStorage.open(2). */
   @Test
   public void testOpenObjectIllegalArguments() throws IOException {

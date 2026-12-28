@@ -26,10 +26,13 @@ import static com.google.cloud.hadoop.util.interceptors.InvocationIdInterceptor.
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.gcs.analyticscore.client.GcsClientOptions;
@@ -38,6 +41,7 @@ import com.google.cloud.gcs.analyticscore.client.GcsRetryOptions;
 import com.google.cloud.gcs.analyticscore.client.auth.AuthType;
 import com.google.cloud.hadoop.fs.gcs.auth.AbstractDelegationTokenBinding;
 import com.google.cloud.hadoop.fs.gcs.auth.TestDelegationTokenBindingImpl;
+import com.google.cloud.hadoop.gcsio.CreateObjectOptions;
 import com.google.cloud.hadoop.gcsio.FileInfo;
 import com.google.cloud.hadoop.gcsio.ForwardingGoogleCloudStorage;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorage;
@@ -871,6 +875,59 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
 
   @Override
   public void testGetFileStatusWithHint() {}
+
+  @Test
+  public void createEmptyFile_createsOrReplacesFileWithSingleGcsCall() throws Exception {
+    try (GoogleHadoopFileSystem fs =
+        createInMemoryGoogleHadoopFileSystem(
+            options ->
+                mock(
+                    GoogleCloudStorage.class,
+                    delegatesTo(new InMemoryGoogleCloudStorage(options))))) {
+      GoogleCloudStorage gcs = fs.getGcsFs().getGcs();
+      Path existing = new Path(fs.getWorkingDirectory(), "table1/_SUCCESS");
+      Path missing = new Path(fs.getWorkingDirectory(), "table2/_SUCCESS");
+      try (FSDataOutputStream out = fs.create(existing)) {
+        out.write(1);
+      }
+      clearInvocations(gcs);
+
+      fs.createEmptyFile(existing);
+      fs.createEmptyFile(missing);
+
+      for (Path marker : new Path[] {existing, missing}) {
+        verify(gcs)
+            .createEmptyObject(
+                StorageResourceId.fromUriPath(
+                    fs.getGcsPath(marker), /* allowEmptyObjectName= */ false),
+                CreateObjectOptions.DEFAULT_OVERWRITE);
+      }
+      verifyNoMoreInteractions(gcs);
+      for (Path marker : new Path[] {existing, missing}) {
+        FileStatus status = fs.getFileStatus(marker);
+        assertThat(status.isFile()).isTrue();
+        assertThat(status.getLen()).isEqualTo(0);
+      }
+    }
+  }
+
+  @Test
+  public void createEmptyFile_invalidPathOrClosedFileSystem_throws() throws Exception {
+    GoogleHadoopFileSystem fs = createInMemoryGoogleHadoopFileSystem();
+    assertThrows(IllegalArgumentException.class, () -> fs.createEmptyFile(null));
+    assertThrows(IllegalArgumentException.class, () -> fs.createEmptyFile(new Path("/")));
+    Path otherBucket = new Path("gs://other-bucket/_SUCCESS");
+    assertThrows(IllegalArgumentException.class, () -> fs.createEmptyFile(otherBucket));
+
+    fs.close();
+    assertThrows(IOException.class, () -> fs.createEmptyFile(new Path("/_SUCCESS")));
+  }
+
+  @Test
+  public void hasPathCapability_createEmptyFile_returnsTrue() throws Exception {
+    assertThat(ghfs.hasPathCapability(new Path("/_SUCCESS"), "fs.gs.capability.create.empty.file"))
+        .isTrue();
+  }
 
   @Test
   public void hasPathCapability_listStatusStartingFrom_onStandardBucket_returnsTrue()
