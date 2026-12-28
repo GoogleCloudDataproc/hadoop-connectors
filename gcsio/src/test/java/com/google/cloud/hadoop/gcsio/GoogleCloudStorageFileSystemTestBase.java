@@ -1014,6 +1014,57 @@ public abstract class GoogleCloudStorageFileSystemTestBase
   }
 
   @Test
+  public void testShouldEnsureNoConflictingItems() {
+    StorageResourceId regularPath = new StorageResourceId("b", "tbl/part-0");
+    StorageResourceId stagingPath = new StorageResourceId("b", "tbl/_temporary/0/part-0");
+    StorageResourceId successPath = new StorageResourceId("b", "tbl/_SUCCESS");
+
+    GoogleCloudStorageFileSystemOptions defaultOpts =
+        GoogleCloudStorageFileSystemOptions.builder().build();
+    assertThat(
+            GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                defaultOpts, regularPath))
+        .isTrue();
+    assertThat(
+            GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                defaultOpts, stagingPath))
+        .isTrue();
+    assertThat(
+            GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                defaultOpts, successPath))
+        .isTrue();
+
+    GoogleCloudStorageFileSystemOptions disabledOpts =
+        GoogleCloudStorageFileSystemOptions.builder().setEnsureNoConflictingItems(false).build();
+    assertThat(
+            GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                disabledOpts, regularPath))
+        .isFalse();
+    assertThat(
+            GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                disabledOpts, stagingPath))
+        .isFalse();
+
+    GoogleCloudStorageFileSystemOptions stagingSkipOpts =
+        GoogleCloudStorageFileSystemOptions.builder()
+            .setEnsureNoConflictingItems(true)
+            .setSkipConflictCheckForStagingPathsEnabled(true)
+            .build();
+    assertThat(
+            GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                stagingSkipOpts, regularPath))
+        .isTrue();
+    assertThat(
+            GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                stagingSkipOpts, stagingPath))
+        .isFalse();
+    assertThat(
+            GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                stagingSkipOpts, successPath))
+        .isFalse();
+  }
+
+  @Test
   public void testSkipConflictCheckForStagingPaths_disabledByDefault() throws Exception {
     GoogleCloudStorageOptions gcsOptions = getInMemoryGoogleCloudStorageOptions();
     CountingGoogleCloudStorage countingGcs =

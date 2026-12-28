@@ -24,6 +24,7 @@ import static org.apache.hadoop.fs.statistics.impl.IOStatisticsBinding.trackDura
 import com.google.cloud.gcs.analyticscore.client.GcsFileInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsFileSystem;
 import com.google.cloud.gcs.analyticscore.client.GcsItemId;
+import com.google.cloud.gcs.analyticscore.client.GcsItemInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsWriteOptions;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageOutputStream;
 import com.google.cloud.hadoop.gcsio.CreateFileOptions;
@@ -253,31 +254,44 @@ class GoogleHadoopOutputStream extends OutputStream
     boolean overwrite = options.getWriteMode() == CreateFileOptions.WriteMode.OVERWRITE;
     StorageResourceId resourceId =
         StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ false);
+    if (resourceId.isDirectory()) {
+      GoogleCloudStorageEventBus.postOnException();
+      throw new IOException(
+          String.format(
+              "Cannot create a file whose name looks like a directory: '%s'", resourceId));
+    }
     GcsItemId.Builder itemIdBuilder =
         GcsItemId.builder()
             .setBucketName(resourceId.getBucketName())
             .setObjectName(resourceId.getObjectName());
-    long generation = StorageResourceId.UNKNOWN_GENERATION_ID;
+    boolean checkDirectoryConflict =
+        options.isEnsureNoDirectoryConflict()
+            && GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+                ghfs.getGcsFs().getOptions(), resourceId);
+    long generation;
     // TODO(user): Check if FileAlreadyExistsException can be thrown during stream creation in
-    // Analytics Core rather than doing an explicit getFileInfo check here.
+    // Analytics Core rather than doing an explicit getFileInfo / getFileInfoObject check here.
     try {
-      GcsFileInfo fileInfo = analyticsGcsFs.getFileInfo(itemIdBuilder.build());
-      if (fileInfo.exists()) {
-        if (!overwrite) {
-          GoogleCloudStorageEventBus.postOnException();
-          throw new FileAlreadyExistsException(String.format("'%s' already exists", gcsPath));
-        }
-        generation = fileInfo.getItemInfo().getContentGeneration().orElse(0L);
-      } else {
-        generation = 0L;
+      GcsFileInfo fileInfo =
+          checkDirectoryConflict
+              ? analyticsGcsFs.getFileInfo(itemIdBuilder.build())
+              : analyticsGcsFs.getFileInfoObject(itemIdBuilder.build());
+      if (fileInfo.getItemInfo().getItemType() != GcsItemInfo.ItemType.OBJECT) {
+        GoogleCloudStorageEventBus.postOnException();
+        throw new FileAlreadyExistsException(
+            String.format("A directory with that name exists: %s", gcsPath));
       }
+      if (!overwrite) {
+        GoogleCloudStorageEventBus.postOnException();
+        throw new FileAlreadyExistsException(String.format("'%s' already exists", gcsPath));
+      }
+      generation = fileInfo.getItemInfo().getContentGeneration().orElse(0L);
     } catch (FileNotFoundException e) {
       // If file does not exist, set the generation as 0.
       generation = 0L;
     }
     GcsItemId itemId;
-    if (generation == StorageResourceId.UNKNOWN_GENERATION_ID
-        || baseWriteOptions.isBidiWriteEnabled()) {
+    if (baseWriteOptions.isBidiWriteEnabled()) {
       // A generation on an appendable upload means takeover of an existing object.
       itemId = itemIdBuilder.build();
     } else {
