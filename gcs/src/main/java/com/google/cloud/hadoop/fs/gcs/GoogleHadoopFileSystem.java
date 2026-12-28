@@ -149,6 +149,7 @@ import org.apache.hadoop.security.token.Token;
 import org.apache.hadoop.util.LambdaUtils;
 import org.apache.hadoop.util.Progressable;
 import org.apache.hadoop.util.functional.CallableRaisingIOE;
+import org.apache.hadoop.util.functional.RemoteIterators;
 
 /**
  * GoogleHadoopFileSystem is rooted in a single bucket at initialization time; in this case, Hadoop
@@ -1296,6 +1297,59 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
       incrementStatistic(GhfsStatistic.INVOCATION_LIST_LOCATED_STATUS);
       return super.listLocatedStatus(f);
     }
+  }
+
+  /**
+   * Lists the statuses and block locations of files under {@code hadoopPath}.
+   *
+   * <p>When {@code recursive} is {@code true}, lists all objects under {@code hadoopPath/} with a
+   * flat prefix listing ({@code delimiter = null}) instead of calling {@link #listStatus(Path)} for
+   * every subdirectory. The result depends on what {@code hadoopPath} is:
+   *
+   * <ul>
+   *   <li>a directory: all files under it, without directory objects (names ending with {@code /})
+   *   <li>a file: the file itself
+   *   <li>both a file and a directory (possible on non-HNS buckets): the files under the directory
+   *   <li>missing: throws {@link FileNotFoundException}
+   * </ul>
+   *
+   * <p>The path itself is checked only if nothing is under {@code hadoopPath/}, so a directory with
+   * files needs no extra request.
+   */
+  @Override
+  public RemoteIterator<LocatedFileStatus> listFiles(Path hadoopPath, boolean recursive)
+      throws IOException {
+    checkArgument(hadoopPath != null, "hadoopPath must not be null");
+    checkOpen();
+    if (!recursive) {
+      return super.listFiles(hadoopPath, false);
+    }
+    logger.atFiner().log("listFiles(hadoopPath: %s, recursive: true)", hadoopPath);
+    URI dirPrefix = UriPaths.toDirectory(getGcsPath(hadoopPath));
+    List<FileInfo> fileInfos =
+        trackDurationWithTracing(
+            instrumentation,
+            globalStorageStatistics,
+            GhfsStatistic.INVOCATION_LIST_STATUS,
+            hadoopPath,
+            traceFactory,
+            () -> getGcsFs().listFileInfoForPrefix(dirPrefix, LIST_OPTIONS));
+    if (fileInfos.isEmpty() && !hadoopPath.isRoot()) {
+      // The path can be a file, an empty directory, or missing.
+      FileStatus status = getFileStatus(hadoopPath);
+      if (status.isFile()) {
+        return RemoteIterators.remoteIteratorFromSingleton(
+            new LocatedFileStatus(status, getFileBlockLocations(status, 0, status.getLen())));
+      }
+    }
+    String userName = getUgiUserName();
+    return RemoteIterators.mappingRemoteIterator(
+        RemoteIterators.filteringRemoteIterator(
+            RemoteIterators.remoteIteratorFromIterable(fileInfos), info -> !info.isDirectory()),
+        info -> {
+          FileStatus status = getGoogleHadoopFileStatus(info, userName);
+          return new LocatedFileStatus(status, getFileBlockLocations(status, 0, status.getLen()));
+        });
   }
 
   @Override

@@ -44,7 +44,9 @@ import java.util.concurrent.CompletableFuture;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileStatus;
+import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.fs.RemoteIterator;
 import org.apache.hadoop.io.IOUtils;
 import org.junit.After;
 import org.junit.Before;
@@ -227,6 +229,13 @@ public class GoogleHadoopFileSystemNewIntegrationTest {
     statuses = ghfsIHelper.ghfs.listStatus(rootDir);
     assertThat(statuses).hasLength(1);
     assertThat(statuses[0].getPath().getName()).isEqualTo(dirWithSpecialChars);
+
+    // List recursively, from the rootDir and from the file itself
+    for (Path path : List.of(rootDir, specialFilePath)) {
+      RemoteIterator<LocatedFileStatus> files = ghfsIHelper.ghfs.listFiles(path, true);
+      assertThat(files.next().getPath().getName()).isEqualTo(fileWithSpecialChars);
+      assertThat(files.hasNext()).isFalse();
+    }
 
     // 4. Read
     try (FSDataInputStream in = ghfsIHelper.ghfs.open(specialFilePath)) {
