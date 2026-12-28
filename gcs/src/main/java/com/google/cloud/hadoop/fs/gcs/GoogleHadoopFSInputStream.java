@@ -55,6 +55,7 @@ import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSExceptionMessages;
 import org.apache.hadoop.fs.FSInputStream;
 import org.apache.hadoop.fs.FileRange;
@@ -103,16 +104,21 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
   // Statistic tracker of the Input stream
   private final GhfsInputStreamStatistics streamStatistics;
   private final Supplier<VectoredIOImpl> vectoredIOSupplier;
-  private final GoogleCloudStorageFileSystem gcsFs;
+  private final GoogleHadoopFileSystem ghfs;
   private final String invocationId;
 
   static GoogleHadoopFSInputStream create(
       GoogleHadoopFileSystem ghfs, URI gcsPath, FileSystem.Statistics statistics)
       throws IOException {
     logger.atFiner().log("create(gcsPath: %s)", gcsPath);
-    GoogleCloudStorageFileSystem gcsFs = ghfs.getGcsFs();
-    boolean preFetchFileInfo = shouldPreFetchFileInfo(gcsFs.getOptions());
     if (ghfs.isAnalyticsCoreEnabled()) {
+      Configuration conf = ghfs.getConf();
+      boolean preFetchFileInfo =
+          conf != null
+              ? GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_FAST_FAIL_ON_NOT_FOUND_ENABLE
+                  .get(conf, conf::getBoolean)
+              : GoogleHadoopFileSystemConfiguration.GCS_INPUT_STREAM_FAST_FAIL_ON_NOT_FOUND_ENABLE
+                  .getDefault();
       if (!preFetchFileInfo) {
         // fast-fail disabled: open without a metadata request, a missing object fails on first
         // read.
@@ -120,10 +126,12 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
         return new GoogleHadoopFSInputStream(
             ghfs, gcsPath, /* fileInfo= */ null, channel, statistics);
       }
-      FileInfo fileInfo = getExistingFileInfo(gcsFs, gcsPath);
+      FileInfo fileInfo = getExistingFileInfo(ghfs.getGcsFs(), gcsPath);
       SeekableByteChannel channel = createAnalyticsCoreReadChannel(ghfs, fileInfo, gcsPath);
       return new GoogleHadoopFSInputStream(ghfs, gcsPath, fileInfo, channel, statistics);
     }
+    GoogleCloudStorageFileSystem gcsFs = ghfs.getGcsFs();
+    boolean preFetchFileInfo = shouldPreFetchFileInfo(gcsFs.getOptions());
     FileInfo fileInfo = null;
     SeekableByteChannel channel;
     if (preFetchFileInfo) {
@@ -164,12 +172,12 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
       GoogleHadoopFileSystem ghfs, FileInfo fileInfo, FileSystem.Statistics statistics)
       throws IOException {
     logger.atFiner().log("create(fileInfo: %s)", fileInfo);
-    GoogleCloudStorageFileSystem gcsFs = ghfs.getGcsFs();
     if (ghfs.isAnalyticsCoreEnabled()) {
       SeekableByteChannel channel =
           createAnalyticsCoreReadChannel(ghfs, fileInfo, fileInfo.getPath());
       return new GoogleHadoopFSInputStream(ghfs, fileInfo.getPath(), fileInfo, channel, statistics);
     }
+    GoogleCloudStorageFileSystem gcsFs = ghfs.getGcsFs();
     SeekableByteChannel channel =
         gcsFs.open(fileInfo, gcsFs.getOptions().getCloudStorageOptions().getReadChannelOptions());
     return new GoogleHadoopFSInputStream(ghfs, fileInfo.getPath(), fileInfo, channel, statistics);
@@ -231,7 +239,7 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
     this.gcsPath = gcsPath;
     this.channel = channel;
     this.fileInfo = fileInfo;
-    this.gcsFs = ghfs.getGcsFs();
+    this.ghfs = checkNotNull(ghfs, "ghfs must not be null");
     this.statistics = statistics;
     this.storageStatistics = ghfs.getGlobalGcsStorageStatistics();
 
@@ -371,7 +379,13 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
     vectoredIOSupplier
         .get()
         .readVectored(
-            ranges, allocate, gcsFs, fileInfo, gcsPath, streamStatistics, rangeReadThreadStats);
+            ranges,
+            allocate,
+            ghfs.getGcsFs(),
+            fileInfo,
+            gcsPath,
+            streamStatistics,
+            rangeReadThreadStats);
     statistics.incrementReadOps(1);
   }
 

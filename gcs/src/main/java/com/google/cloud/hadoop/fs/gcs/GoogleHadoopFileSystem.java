@@ -237,11 +237,11 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
           Executors.newCachedThreadPool(DAEMON_THREAD_FACTORY));
   private GcsFileChecksumType checksumType = GCS_FILE_CHECKSUM_TYPE.getDefault();
   /** Underlying GCS file system object. */
-  private Supplier<GoogleCloudStorageFileSystem> gcsFsSupplier;
+  private volatile Supplier<GoogleCloudStorageFileSystem> gcsFsSupplier;
 
   private Supplier<VectoredIOImpl> vectoredIOSupplier;
 
-  private boolean gcsFsInitialized = false;
+  private volatile boolean gcsFsInitialized = false;
   private boolean vectoredIOInitialized = false;
   /**
    * Current working directory; overridden in initialize() if {@link
@@ -256,7 +256,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
   private LoggingInterceptor loggingInterceptor;
 
-  private GcsFileSystem analyticsCoreGcsFs;
+  private volatile GcsFileSystem analyticsCoreGcsFs;
 
   /** Instrumentation to track Statistics */
   ITraceFactory getTraceFactory() {
@@ -406,7 +406,9 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
       if (isAnalyticsCoreEnabled() || isAnalyticsCoreWriteEnabled()) {
         analyticsCoreGcsFs = createAnalyticsGcsFs(config);
       }
-      if (GCS_LAZY_INITIALIZATION_ENABLE.get(config, config::getBoolean)) {
+      if (isAnalyticsCoreEnabled()
+          || isAnalyticsCoreWriteEnabled()
+          || Boolean.TRUE.equals(GCS_LAZY_INITIALIZATION_ENABLE.get(config, config::getBoolean))) {
         gcsFsSupplier =
             Suppliers.memoize(
                 () -> {
@@ -473,7 +475,8 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
    * auth config, unless a Hadoop token plugin supplies the identity, in which case the connector
    * builds the credentials and injects them.
    */
-  private GcsFileSystem createAnalyticsGcsFs(Configuration config) throws IOException {
+  @VisibleForTesting
+  GcsFileSystem createAnalyticsGcsFs(Configuration config) throws IOException {
     try {
       Map<String, String> mappedProperties =
           AnalyticsCoreConfigMapper.mapConfigs(config, GCS_CONFIG_PREFIX + ".");
@@ -526,7 +529,8 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
             AccessTokenType.GENERIC));
   }
 
-  private GoogleCloudStorageFileSystem createGcsFs(Configuration config) throws IOException {
+  @VisibleForTesting
+  GoogleCloudStorageFileSystem createGcsFs(Configuration config) throws IOException {
     GoogleCloudStorageFileSystemOptions gcsFsOptions =
         GoogleHadoopFileSystemConfiguration.getGcsFsOptionsBuilder(config).build();
 
@@ -1456,6 +1460,9 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
   /** Set the GCS statistic keys */
   private void setHttpStatistics() {
+    if (!gcsFsInitialized) {
+      return;
+    }
     try {
       getGcsFs()
           .getGcs()
@@ -2031,7 +2038,13 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   }
 
   boolean isClosed() {
-    return gcsFsSupplier == null || gcsFsSupplier.get() == null;
+    Supplier<GoogleCloudStorageFileSystem> supplier = gcsFsSupplier;
+    return supplier == null || (gcsFsInitialized && supplier.get() == null);
+  }
+
+  @VisibleForTesting
+  boolean isGcsFsInitialized() {
+    return gcsFsInitialized;
   }
 
   @Override
@@ -2085,21 +2098,23 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
     // NB: We must *first* have the superclass close() before we close the underlying gcsFsSupplier
     // since the superclass may decide to perform various heavyweight cleanup operations (such as
     // deleteOnExit).
-    if (gcsFsSupplier != null) {
-      if (gcsFsInitialized) {
+    try {
+      if (gcsFsSupplier != null && gcsFsInitialized) {
         getGcsFs().close();
       }
+    } finally {
       gcsFsSupplier = null;
-    }
+      gcsFsInitialized = false;
 
-    if (analyticsCoreGcsFs != null) {
-      try {
-        analyticsCoreGcsFs.close();
-      } catch (Exception e) {
-        GoogleCloudStorageEventBus.postOnException();
-        logger.atWarning().withCause(e).log("Error while closing analyticsCoreGcsFs");
-      } finally {
-        analyticsCoreGcsFs = null;
+      if (analyticsCoreGcsFs != null) {
+        try {
+          analyticsCoreGcsFs.close();
+        } catch (Exception e) {
+          GoogleCloudStorageEventBus.postOnException();
+          logger.atWarning().withCause(e).log("Error while closing analyticsCoreGcsFs");
+        } finally {
+          analyticsCoreGcsFs = null;
+        }
       }
     }
 
