@@ -117,6 +117,7 @@ import java.util.function.Supplier;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.CommonPathCapabilities;
 import org.apache.hadoop.fs.ContentSummary;
@@ -256,7 +257,7 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
 
   private LoggingInterceptor loggingInterceptor;
 
-  private GcsFileSystem analyticsCoreGcsFs;
+  private volatile GcsFileSystem analyticsCoreGcsFs;
 
   /** Instrumentation to track Statistics */
   ITraceFactory getTraceFactory() {
@@ -1978,6 +1979,86 @@ public class GoogleHadoopFileSystem extends FileSystem implements IOStatisticsSo
   /** Gets GCS FS instance for Analytics Core. */
   GcsFileSystem getAnalyticsCoreGcsFs() {
     return analyticsCoreGcsFs;
+  }
+
+  @VisibleForTesting
+  void setAnalyticsCoreGcsFs(GcsFileSystem analyticsCoreGcsFs) {
+    this.analyticsCoreGcsFs = analyticsCoreGcsFs;
+  }
+
+  /**
+   * Resolves object metadata through {@link #analyticsCoreGcsFs} when initialized, validating that
+   * {@code gcsPath} names a GCS object rather than a bucket or directory path. Returns {@code null}
+   * when Analytics Core is not initialized, cannot represent the URI, or hits a Requester Pays
+   * error while {@code user-project} is configured (since {@code gcs-analytics-core} single-object
+   * metadata lookups do not forward {@code user-project}), allowing the caller to fall back to
+   * legacy {@link #getGcsFs()} metadata lookup.
+   */
+  @Nullable
+  GcsFileInfo lookupAnalyticsCoreFileInfo(URI gcsPath) throws IOException {
+    checkNotNull(gcsPath, "gcsPath should not be null");
+    StorageResourceId resourceId =
+        StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ false);
+    checkArgument(!resourceId.isDirectory(), "Cannot open a directory for reading: %s", gcsPath);
+    GcsFileSystem acFs = this.analyticsCoreGcsFs;
+    if (acFs == null) {
+      return null;
+    }
+    GcsItemId itemId =
+        GcsItemId.builder()
+            .setBucketName(resourceId.getBucketName())
+            .setObjectName(resourceId.getObjectName())
+            .build();
+    GcsFileInfo fileInfo;
+    try {
+      fileInfo = acFs.getFileInfoObject(itemId);
+    } catch (FileNotFoundException e) {
+      FileNotFoundException notFound =
+          new FileNotFoundException(String.format("Item not found: %s", gcsPath));
+      notFound.initCause(e);
+      throw notFound;
+    } catch (IllegalArgumentException e) {
+      // Analytics Core's toGcsFileInfo may fail URI construction for object names containing
+      // unencoded characters (e.g., literal spaces); fall back to legacy metadata lookup.
+      logger.atFine().withCause(e).log(
+          "Falling back to legacy metadata lookup for '%s' after Analytics Core URI failure",
+          gcsPath);
+      return null;
+    } catch (IOException e) {
+      if (hasAnalyticsCoreUserProject(acFs) && isRequesterPaysUserProjectMissing(e)) {
+        logger.atFine().withCause(e).log(
+            "Falling back to legacy metadata lookup for '%s' after Analytics Core requester-pays"
+                + " failure",
+            gcsPath);
+        return null;
+      }
+      throw e;
+    }
+    if (!fileInfo.exists()) {
+      throw new FileNotFoundException(String.format("Item not found: %s", gcsPath));
+    }
+    return fileInfo;
+  }
+
+  private static boolean hasAnalyticsCoreUserProject(GcsFileSystem acFs) {
+    GcsFileSystemOptions options = acFs.getFileSystemOptions();
+    return options != null
+        && options.getGcsClientOptions().getGcsReadOptions().getUserProjectId().isPresent();
+  }
+
+  private static boolean isRequesterPaysUserProjectMissing(IOException e) {
+    if (ApiErrorExtractor.INSTANCE.userProjectMissing(e)) {
+      return true;
+    }
+    for (Throwable current = e; current != null; current = current.getCause()) {
+      String message = current.getMessage();
+      if (message != null
+          && (message.contains(ApiErrorExtractor.USER_PROJECT_MISSING_MESSAGE)
+              || Ascii.toLowerCase(message).contains("requester pays"))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   GoogleCloudStorageInputStream createAnalyticsCoreInputStream(GcsFileInfo gcsFileInfo)

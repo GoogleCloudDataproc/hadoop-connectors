@@ -40,6 +40,7 @@ import com.google.cloud.hadoop.util.GoogleCloudStorageEventBus;
 import com.google.cloud.hadoop.util.ITraceFactory;
 import com.google.cloud.hadoop.util.InvocationIdContext;
 import com.google.cloud.hadoop.util.IoExceptionHelper;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.flogger.GoogleLogger;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -117,6 +118,12 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
         // fast-fail disabled: open without a metadata request, a missing object fails on first
         // read.
         SeekableByteChannel channel = createAnalyticsCoreReadChannel(ghfs, gcsPath);
+        return new GoogleHadoopFSInputStream(
+            ghfs, gcsPath, /* fileInfo= */ null, channel, statistics);
+      }
+      GcsFileInfo acFileInfo = ghfs.lookupAnalyticsCoreFileInfo(gcsPath);
+      if (acFileInfo != null) {
+        SeekableByteChannel channel = createAnalyticsCoreReadChannel(ghfs, acFileInfo);
         return new GoogleHadoopFSInputStream(
             ghfs, gcsPath, /* fileInfo= */ null, channel, statistics);
       }
@@ -198,6 +205,13 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
   }
 
   private static SeekableByteChannel createAnalyticsCoreReadChannel(
+      GoogleHadoopFileSystem ghfs, GcsFileInfo acFileInfo) throws IOException {
+    checkNotNull(acFileInfo, "acFileInfo must not be null");
+    GoogleCloudStorageInputStream inputStream = ghfs.createAnalyticsCoreInputStream(acFileInfo);
+    return new GcsAnalyticsCoreInputStreamWrapper(inputStream, acFileInfo.getItemInfo().getSize());
+  }
+
+  private static SeekableByteChannel createAnalyticsCoreReadChannel(
       GoogleHadoopFileSystem ghfs, URI gcsPath) throws IOException {
     // same path validation as gcsio open(path); no metadata request is made here.
     StorageResourceId resourceId =
@@ -207,7 +221,14 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
     GoogleCloudStorageInputStream inputStream = ghfs.createAnalyticsCoreInputStream(itemId);
     // size is resolved lazily, only if explicitly requested through the channel.
     return new GcsAnalyticsCoreInputStreamWrapper(
-        inputStream, () -> getExistingFileInfo(ghfs.getGcsFs(), gcsPath).getSize());
+        inputStream,
+        () -> {
+          GcsFileInfo acFileInfo = ghfs.lookupAnalyticsCoreFileInfo(gcsPath);
+          if (acFileInfo != null) {
+            return acFileInfo.getItemInfo().getSize();
+          }
+          return getExistingFileInfo(ghfs.getGcsFs(), gcsPath).getSize();
+        });
   }
 
   private static GcsItemId createGcsItemId(StorageResourceId resourceId, long generationId) {
@@ -626,6 +647,11 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
    *
    * @throws IOException if the connection is closed.
    */
+  @VisibleForTesting
+  SeekableByteChannel getChannel() {
+    return channel;
+  }
+
   private void checkNotClosed() throws IOException {
     if (closed) {
       GoogleCloudStorageEventBus.postOnException();
