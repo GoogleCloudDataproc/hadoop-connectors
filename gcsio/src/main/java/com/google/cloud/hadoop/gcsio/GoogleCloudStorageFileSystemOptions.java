@@ -45,7 +45,8 @@ public abstract class GoogleCloudStorageFileSystemOptions {
         .setStatusParallelEnabled(true)
         .setCloudLoggingEnabled(false)
         .setAnalyticsCoreEnabled(false)
-        .setAnalyticsCoreWriteEnabled(false);
+        .setAnalyticsCoreWriteEnabled(false)
+        .setAnalyticsCoreDirectoryOperationsEnabled(false);
   }
 
   public abstract Builder toBuilder();
@@ -53,6 +54,8 @@ public abstract class GoogleCloudStorageFileSystemOptions {
   public abstract boolean isAnalyticsCoreEnabled();
 
   public abstract boolean isAnalyticsCoreWriteEnabled();
+
+  public abstract boolean isAnalyticsCoreDirectoryOperationsEnabled();
 
   public abstract boolean isPerformanceCacheEnabled();
 
@@ -88,6 +91,8 @@ public abstract class GoogleCloudStorageFileSystemOptions {
     public abstract Builder setAnalyticsCoreEnabled(boolean enabled);
 
     public abstract Builder setAnalyticsCoreWriteEnabled(boolean enabled);
+
+    public abstract Builder setAnalyticsCoreDirectoryOperationsEnabled(boolean enabled);
 
     public abstract Builder setPerformanceCacheEnabled(boolean performanceCacheEnabled);
 

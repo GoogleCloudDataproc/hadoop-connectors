@@ -1294,12 +1294,21 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
     }
   }
 
-  private boolean shouldEnsureNoConflictingItems(StorageResourceId resourceId) {
+  /**
+   * Returns {@code true} if conflict checks should run for {@code resourceId} under {@code
+   * options}.
+   */
+  public static boolean shouldEnsureNoConflictingItems(
+      GoogleCloudStorageFileSystemOptions options, StorageResourceId resourceId) {
     if (!options.isEnsureNoConflictingItems()) {
       return false;
     }
     return !options.isSkipConflictCheckForStagingPathsEnabled()
         || !isStagingOrSuccessPath(resourceId);
+  }
+
+  private boolean shouldEnsureNoConflictingItems(StorageResourceId resourceId) {
+    return shouldEnsureNoConflictingItems(options, resourceId);
   }
 
   /**

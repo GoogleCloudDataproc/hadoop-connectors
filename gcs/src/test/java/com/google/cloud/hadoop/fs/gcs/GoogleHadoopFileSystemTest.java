@@ -964,6 +964,22 @@ public class GoogleHadoopFileSystemTest extends GoogleHadoopFileSystemIntegratio
   }
 
   @Test
+  public void
+      initialize_downscopedTokensAndAnalyticsCoreDirectoryOperationsEnabled_throwsIOException()
+          throws Exception {
+    Configuration config = accessTokenProviderConfig(DownscopedAccessTokenProvider.class);
+    config.setBoolean("fs.gs.analytics.core.directory.operations.enable", true);
+    GoogleHadoopFileSystem fs = new GoogleHadoopFileSystem();
+
+    IOException exception =
+        assertThrows(IOException.class, () -> fs.initialize(new URI("gs://foobar/"), config));
+
+    assertThat(exception)
+        .hasMessageThat()
+        .contains("fs.gs.analytics.core.directory.operations.enable");
+  }
+
+  @Test
   public void initialize_downscopedTokensAndAnalyticsCoreEnabled_namesTheAccessTokenType()
       throws Exception {
     Configuration config = accessTokenProviderConfig(DownscopedAccessTokenProvider.class);

@@ -1728,4 +1728,181 @@ public class AnalyticsCoreConfigMapperTest {
     assertThat(readOptions.getChunkSize()).isEqualTo(Optional.of(0));
     assertThat(readOptions.getRandomReadMinRequestSize()).isEqualTo(4096);
   }
+
+  @Test
+  public void mapConfigs_directoryOpsDisabled_stripsDirectoryAndBatchKeysWithoutBreakingOptions() {
+    Configuration config = new Configuration(/* loadDefaults= */ false);
+    config.setBoolean("fs.gs.hierarchical.namespace.folders.enable", false);
+    config.setBoolean("fs.gs.status.parallel.enable", false);
+    config.setBoolean("fs.gs.create.items.conflict.check.enable", false);
+    config.setBoolean("fs.gs.implicit.dir.repair.enable", false);
+    config.setBoolean("fs.gs.bucket.delete.enable", true);
+    // Valid in gcsio (^(.+/)?<p>$), invalid when Analytics Core wraps as ^(?:.+/)?(?:<p>)$.
+    config.set("fs.gs.marker.file.pattern", "(?x)_SUCCESS #comment");
+    // Out-of-bounds / hex batch configs tolerated on legacy gcsio clusters must not break
+    // read/write-only Analytics Core clusters when directory operations are disabled.
+    config.set("fs.gs.batch.threads", "2048");
+    config.set("fs.gs.max.requests.per.batch", "0");
+
+    Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+
+    assertThat(mapped.keySet())
+        .containsNoneOf(
+            "fs.gs.analytics.core.directory.operations.enable",
+            "fs.gs.hierarchical.namespace.folders.enable",
+            "fs.gs.status.parallel.enable",
+            "fs.gs.create.items.conflict.check.enable",
+            "fs.gs.implicit.dir.repair.enable",
+            "fs.gs.bucket.delete.enable",
+            "fs.gs.marker.file.pattern",
+            "fs.gs." + AnalyticsCoreConfigMapper.HNS_API_ENABLED_KEY,
+            "fs.gs." + AnalyticsCoreConfigMapper.METADATA_LOOKUP_PARALLEL_ENABLED_KEY,
+            "fs.gs." + AnalyticsCoreConfigMapper.CREATE_ITEMS_CONFLICT_CHECK_ENABLE_KEY,
+            "fs.gs." + AnalyticsCoreConfigMapper.AUTO_REPAIR_IMPLICIT_DIRECTORIES_ENABLE_KEY,
+            "fs.gs." + AnalyticsCoreConfigMapper.BUCKET_DELETE_ENABLE_KEY,
+            "fs.gs." + AnalyticsCoreConfigMapper.MARKER_FILE_PATTERN_KEY,
+            "fs.gs." + AnalyticsCoreConfigMapper.BATCH_THREADS_KEY,
+            "fs.gs." + AnalyticsCoreConfigMapper.MAX_REQUESTS_PER_BATCH_KEY);
+
+    GcsFileSystemOptions options = GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.");
+    assertThat(options.getMarkerFilePattern()).isEqualTo(Optional.empty());
+    assertThat(options.getGcsClientOptions().getBatchThreads()).isEqualTo(15);
+    assertThat(options.getGcsClientOptions().getMaxRequestsPerBatch()).isEqualTo(15);
+  }
+
+  @Test
+  public void
+      mapConfigs_directoryOpsEnabled_mapsSixDirectoryKeysAndKeepsAcRecursiveDeleteDefault() {
+    Configuration config = new Configuration(/* loadDefaults= */ false);
+    config.setBoolean("fs.gs.analytics.core.directory.operations.enable", true);
+    config.setBoolean("fs.gs.hierarchical.namespace.folders.enable", false);
+    config.setBoolean("fs.gs.hierarchical.namespace.folders.optimization.enable", false);
+    config.setBoolean("fs.gs.status.parallel.enable", false);
+    config.setBoolean("fs.gs.create.items.conflict.check.enable", false);
+    config.setBoolean("fs.gs.implicit.dir.repair.enable", false);
+    config.setBoolean("fs.gs.bucket.delete.enable", true);
+    config.set("fs.gs.marker.file.pattern", "_SUCCESS");
+
+    Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+
+    assertThat(mapped).doesNotContainKey("fs.gs.analytics.core.directory.operations.enable");
+    assertThat(mapped)
+        .containsAtLeast(
+            "fs.gs." + AnalyticsCoreConfigMapper.HNS_API_ENABLED_KEY,
+            "false",
+            "fs.gs." + AnalyticsCoreConfigMapper.METADATA_LOOKUP_PARALLEL_ENABLED_KEY,
+            "false",
+            "fs.gs." + AnalyticsCoreConfigMapper.CREATE_ITEMS_CONFLICT_CHECK_ENABLE_KEY,
+            "false",
+            "fs.gs." + AnalyticsCoreConfigMapper.AUTO_REPAIR_IMPLICIT_DIRECTORIES_ENABLE_KEY,
+            "false",
+            "fs.gs." + AnalyticsCoreConfigMapper.BUCKET_DELETE_ENABLE_KEY,
+            "true",
+            "fs.gs." + AnalyticsCoreConfigMapper.MARKER_FILE_PATTERN_KEY,
+            "_SUCCESS");
+    assertThat(mapped.keySet())
+        .containsNoneOf(
+            "fs.gs.hierarchical.namespace.folders.enable",
+            "fs.gs.status.parallel.enable",
+            "fs.gs.create.items.conflict.check.enable",
+            "fs.gs.implicit.dir.repair.enable",
+            "fs.gs.bucket.delete.enable",
+            "fs.gs.marker.file.pattern");
+
+    GcsFileSystemOptions options = GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.");
+    assertThat(options.isHnsApiEnabled()).isFalse();
+    assertThat(options.isMetadataLookupParallelEnabled()).isFalse();
+    assertThat(options.isCreateItemsConflictCheckEnabled()).isFalse();
+    assertThat(options.isAutoRepairImplicitDirectoriesEnabled()).isFalse();
+    assertThat(options.isBucketDeleteEnabled()).isTrue();
+    assertThat(options.getMarkerFilePattern().isPresent()).isTrue();
+    assertThat(options.getMarkerFilePattern().get().matcher("part/_SUCCESS").matches()).isTrue();
+    // Explicit Analytics Core-only key keeps its built-in default (true).
+    assertThat(options.isHnsRecursiveDeleteEnabled()).isTrue();
+  }
+
+  @Test
+  public void
+      mapConfigs_directoryOpsEnabled_nativeAcKeysPassThroughAndConnectorKeysTakePrecedence() {
+    Configuration config = new Configuration(/* loadDefaults= */ false);
+    config.setBoolean("fs.gs.analytics.core.directory.operations.enable", true);
+    config.setBoolean("fs.gs.analytics-core.hierarchical.namespace.recursive-delete.enable", false);
+    config.setBoolean("fs.gs.analytics-core.metadata.lookup.parallel.enable", false);
+    config.setBoolean("fs.gs.analytics-core.bucket.delete.enable", false);
+    config.setBoolean("fs.gs.bucket.delete.enable", true);
+
+    Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+    GcsFileSystemOptions options = GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.");
+
+    assertThat(options.isHnsRecursiveDeleteEnabled()).isFalse();
+    assertThat(options.isMetadataLookupParallelEnabled()).isFalse();
+    // Connector key overrides native Analytics Core key when both are set.
+    assertThat(options.isBucketDeleteEnabled()).isTrue();
+  }
+
+  @Test
+  public void mapConfigs_directoryOpsEnabled_normalizesHexAndClampsBatchThreads() {
+    Configuration config = new Configuration(/* loadDefaults= */ false);
+    config.setBoolean("fs.gs.analytics.core.directory.operations.enable", true);
+    config.set("fs.gs.batch.threads", "0x10");
+    config.set("fs.gs.max.requests.per.batch", "0x20");
+
+    Map<String, String> mapped = AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs.");
+    assertThat(mapped)
+        .containsAtLeast(
+            "fs.gs." + AnalyticsCoreConfigMapper.BATCH_THREADS_KEY,
+            "16",
+            "fs.gs." + AnalyticsCoreConfigMapper.MAX_REQUESTS_PER_BATCH_KEY,
+            "32");
+
+    GcsClientOptions clientOptions =
+        GcsFileSystemOptions.createFromOptions(mapped, "fs.gs.").getGcsClientOptions();
+    assertThat(clientOptions.getBatchThreads()).isEqualTo(16);
+    assertThat(clientOptions.getMaxRequestsPerBatch()).isEqualTo(32);
+
+    // batch.threads > 1024 clamps to 1024; max.requests.per.batch > 100 is clamped to 100 by AC.
+    Configuration highConfig = new Configuration(/* loadDefaults= */ false);
+    highConfig.setBoolean("fs.gs.analytics.core.directory.operations.enable", true);
+    highConfig.setInt("fs.gs.batch.threads", 2048);
+    highConfig.setInt("fs.gs.max.requests.per.batch", 250);
+
+    Map<String, String> highMapped = AnalyticsCoreConfigMapper.mapConfigs(highConfig, "fs.gs.");
+    assertThat(highMapped)
+        .containsEntry("fs.gs." + AnalyticsCoreConfigMapper.BATCH_THREADS_KEY, "1024");
+    assertThat(highMapped)
+        .containsEntry("fs.gs." + AnalyticsCoreConfigMapper.MAX_REQUESTS_PER_BATCH_KEY, "250");
+    GcsClientOptions highClientOptions =
+        GcsFileSystemOptions.createFromOptions(highMapped, "fs.gs.").getGcsClientOptions();
+    assertThat(highClientOptions.getBatchThreads()).isEqualTo(1024);
+    assertThat(highClientOptions.getMaxRequestsPerBatch()).isEqualTo(100);
+  }
+
+  @Test
+  public void mapConfigs_directoryOpsEnabled_rejectsInvalidOrOutOfRangeBatchConfigs() {
+    for (String invalid : new String[] {"-1", "abc", ""}) {
+      Configuration config = new Configuration(/* loadDefaults= */ false);
+      config.setBoolean("fs.gs.analytics.core.directory.operations.enable", true);
+      config.set("fs.gs.batch.threads", invalid);
+
+      IllegalArgumentException e =
+          assertThrows(
+              "batch.threads=" + invalid,
+              IllegalArgumentException.class,
+              () -> AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs."));
+      assertThat(e).hasMessageThat().contains("fs.gs.batch.threads");
+    }
+
+    for (String invalid : new String[] {"0", "-3", "xyz", ""}) {
+      Configuration config = new Configuration(/* loadDefaults= */ false);
+      config.setBoolean("fs.gs.analytics.core.directory.operations.enable", true);
+      config.set("fs.gs.max.requests.per.batch", invalid);
+
+      IllegalArgumentException e =
+          assertThrows(
+              "max.requests.per.batch=" + invalid,
+              IllegalArgumentException.class,
+              () -> AnalyticsCoreConfigMapper.mapConfigs(config, "fs.gs."));
+      assertThat(e).hasMessageThat().contains("fs.gs.max.requests.per.batch");
+    }
+  }
 }

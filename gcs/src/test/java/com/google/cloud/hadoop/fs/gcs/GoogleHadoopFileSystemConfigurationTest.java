@@ -56,6 +56,7 @@ public class GoogleHadoopFileSystemConfigurationTest {
   private static final Map<String, Object> expectedDefaultConfiguration =
       new HashMap<>() {
         {
+          put("fs.gs.analytics.core.directory.operations.enable", false);
           put("fs.gs.analytics.core.enable", false);
           put("fs.gs.analytics.core.write.enable", false);
           put("fs.gs.application.name.suffix", "");
@@ -455,11 +456,15 @@ public class GoogleHadoopFileSystemConfigurationTest {
   public void analyticsCoreOptions() {
     Configuration config = new Configuration();
     config.setBoolean("fs.gs.analytics.core.enable", true);
+    config.setBoolean("fs.gs.analytics.core.write.enable", true);
+    config.setBoolean("fs.gs.analytics.core.directory.operations.enable", true);
 
     GoogleCloudStorageFileSystemOptions options =
         GoogleHadoopFileSystemConfiguration.getGcsFsOptionsBuilder(config).build();
 
     assertThat(options.isAnalyticsCoreEnabled()).isTrue();
+    assertThat(options.isAnalyticsCoreWriteEnabled()).isTrue();
+    assertThat(options.isAnalyticsCoreDirectoryOperationsEnabled()).isTrue();
   }
 
   @Test

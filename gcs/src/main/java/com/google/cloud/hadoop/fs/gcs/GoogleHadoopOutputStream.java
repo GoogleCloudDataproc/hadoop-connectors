@@ -24,6 +24,7 @@ import static org.apache.hadoop.fs.statistics.impl.IOStatisticsBinding.trackDura
 import com.google.cloud.gcs.analyticscore.client.GcsFileInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsFileSystem;
 import com.google.cloud.gcs.analyticscore.client.GcsItemId;
+import com.google.cloud.gcs.analyticscore.client.GcsItemInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsWriteOptions;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageOutputStream;
 import com.google.cloud.hadoop.gcsio.CreateFileOptions;
@@ -33,6 +34,7 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystem;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemImpl;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageItemInfo;
 import com.google.cloud.hadoop.gcsio.StorageResourceId;
+import com.google.cloud.hadoop.gcsio.UriPaths;
 import com.google.cloud.hadoop.util.GoogleCloudStorageEventBus;
 import com.google.cloud.hadoop.util.ITraceFactory;
 import com.google.cloud.hadoop.util.InvocationIdContext;
@@ -263,6 +265,11 @@ class GoogleHadoopOutputStream extends OutputStream
     try {
       GcsFileInfo fileInfo = analyticsGcsFs.getFileInfo(itemIdBuilder.build());
       if (fileInfo.exists()) {
+        if (isDirectoryItem(fileInfo)) {
+          GoogleCloudStorageEventBus.postOnException();
+          throw new FileAlreadyExistsException(
+              String.format("'%s' already exists: A directory with that name exists", gcsPath));
+        }
         if (!overwrite) {
           GoogleCloudStorageEventBus.postOnException();
           throw new FileAlreadyExistsException(String.format("'%s' already exists", gcsPath));
@@ -292,12 +299,43 @@ class GoogleHadoopOutputStream extends OutputStream
     return new GcsAnalyticsCoreOutputStreamWrapper(rawStream);
   }
 
+  private static boolean isDirectoryItem(GcsFileInfo fileInfo) {
+    GcsItemInfo itemInfo = fileInfo.getItemInfo();
+    if (itemInfo == null) {
+      return false;
+    }
+    GcsItemInfo.ItemType itemType = itemInfo.getItemType();
+    return itemType != null && itemType != GcsItemInfo.ItemType.OBJECT;
+  }
+
   private static OutputStream createLegacyOutputStream(
       GoogleHadoopFileSystem ghfs, URI gcsPath, CreateFileOptions options) throws IOException {
     GoogleCloudStorageFileSystem gcsfs = ghfs.getGcsFs();
+    CreateFileOptions effectiveOptions = options;
+    if (ghfs.useAnalyticsCoreDirectoryOps() && options.isEnsureNoDirectoryConflict()) {
+      StorageResourceId resourceId =
+          StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ true);
+      if (!resourceId.isDirectory()
+          && GoogleCloudStorageFileSystemImpl.shouldEnsureNoConflictingItems(
+              gcsfs.getOptions(), resourceId)) {
+        URI dirPath = UriPaths.toDirectory(gcsPath);
+        try {
+          if (ghfs.getAnalyticsCoreGcsFs().getFileInfo(dirPath).exists()) {
+            GoogleCloudStorageEventBus.postOnException();
+            throw new FileAlreadyExistsException(
+                String.format(
+                    "'%s' already exists: A directory with that name exists: %s",
+                    gcsPath, dirPath));
+          }
+          effectiveOptions = options.toBuilder().setEnsureNoDirectoryConflict(false).build();
+        } catch (FileNotFoundException ignored) {
+          effectiveOptions = options.toBuilder().setEnsureNoDirectoryConflict(false).build();
+        }
+      }
+    }
     WritableByteChannel channel;
     try {
-      channel = gcsfs.create(gcsPath, options);
+      channel = gcsfs.create(gcsPath, effectiveOptions);
     } catch (java.nio.file.FileAlreadyExistsException e) {
       GoogleCloudStorageEventBus.postOnException();
       throw (FileAlreadyExistsException)
