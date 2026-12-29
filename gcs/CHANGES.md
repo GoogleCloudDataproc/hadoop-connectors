@@ -6,6 +6,10 @@
    Setting `com.google.api.client.should_use_proxy` now drops configured proxy credentials even
    when `https.proxyHost`/`https.proxyPort` match.
 
+1. Send the configured CSEK key (`fs.gs.encryption.key`) on compose requests. `hsync()`, `append()`
+   and `concat()` now work on CSEK-encrypted objects. Composing objects that are not encrypted with
+   the configured key now fails instead of writing an object without it.
+
 1. Upgrade gRPC to 1.85.1 (Netty 4.2.17), libraries-bom to 26.93.0 and Guava to 33.7.2-jre to fix
    CVE-2026-75595 and CVE-2026-102554.
 

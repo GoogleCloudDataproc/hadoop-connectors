@@ -28,12 +28,14 @@ import static org.junit.Assert.assertThrows;
 import com.google.api.client.testing.http.MockHttpTransport;
 import com.google.api.gax.retrying.RetrySettings;
 import com.google.cloud.hadoop.util.ErrorTypeExtractor.ErrorType;
+import com.google.cloud.hadoop.util.RedactedString;
 import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageException;
 import com.google.cloud.storage.StorageOptions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
+import com.google.common.io.BaseEncoding;
 import com.google.protobuf.AbstractMessage;
 import com.google.protobuf.Empty;
 import com.google.protobuf.Timestamp;
@@ -44,6 +46,7 @@ import com.google.storage.v2.Bucket.Lifecycle.Rule;
 import com.google.storage.v2.Bucket.Lifecycle.Rule.Action;
 import com.google.storage.v2.Bucket.Lifecycle.Rule.Condition;
 import com.google.storage.v2.BucketName;
+import com.google.storage.v2.CommonObjectRequestParams;
 import com.google.storage.v2.ComposeObjectRequest;
 import com.google.storage.v2.CreateBucketRequest;
 import com.google.storage.v2.DeleteBucketRequest;
@@ -767,6 +770,62 @@ public class GoogleCloudStorageClientTest {
     assertThat(actualRequest.hasIfGenerationMatch()).isTrue();
     assertThat(actualRequest.getIfGenerationMatch()).isEqualTo(GENERATION);
     assertThat(actualRequest.getKmsKey()).isEqualTo("   ");
+  }
+
+  @Test
+  public void composeObjects_withEncryptionKey_setsEncryptionKeyOnRequest() throws Exception {
+    String encryptionKey = "CSX19s0epGWZP3h271Idu8xma2WhMuKT8ZisYfcjLM8=";
+    String encryptionKeyHash = "LpH4y6Bki5zIhYrjGo1J4BuSt12G/1B+n3FwORpdoyQ=";
+    GoogleCloudStorageOptions csekOptions =
+        GoogleCloudStorageOptions.builder()
+            .setAppName("gcsio-unit-test")
+            .setProjectId("google.com:foo-project")
+            .setEncryptionAlgorithm("AES256")
+            .setEncryptionKey(RedactedString.create(encryptionKey))
+            .setEncryptionKeyHash(RedactedString.create(encryptionKeyHash))
+            .build();
+
+    CommonObjectRequestParams params = composeAndGetCommonParams(csekOptions);
+
+    assertThat(params.getEncryptionAlgorithm()).isEqualTo("AES256");
+    assertThat(params.getEncryptionKeyBytes().toByteArray())
+        .isEqualTo(BaseEncoding.base64().decode(encryptionKey));
+    assertThat(params.getEncryptionKeySha256Bytes().toByteArray())
+        .isEqualTo(BaseEncoding.base64().decode(encryptionKeyHash));
+  }
+
+  @Test
+  public void composeObjects_withoutEncryptionKey_doesNotSetEncryptionKeyOnRequest()
+      throws Exception {
+    GoogleCloudStorageOptions options =
+        GoogleCloudStorageOptions.builder()
+            .setAppName("gcsio-unit-test")
+            .setProjectId("google.com:foo-project")
+            .build();
+
+    assertThat(composeAndGetCommonParams(options))
+        .isEqualTo(CommonObjectRequestParams.getDefaultInstance());
+  }
+
+  private CommonObjectRequestParams composeAndGetCommonParams(GoogleCloudStorageOptions options)
+      throws Exception {
+    mockStorage.addResponse(TEST_OBJECT);
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(TEST_BUCKET_NAME, "object1"),
+            new StorageResourceId(TEST_BUCKET_NAME, "object2"));
+    StorageResourceId destination =
+        new StorageResourceId(TEST_BUCKET_NAME, TEST_OBJECT_NAME, GENERATION);
+
+    try (FakeServer fakeServer = FakeServer.of(mockStorage)) {
+      GoogleCloudStorage gcs =
+          mockedGcsClientImpl(options, transport, fakeServer.getGrpcStorageOptions().getService());
+
+      gcs.composeObjects(sources, destination, CreateObjectOptions.DEFAULT_OVERWRITE);
+    }
+
+    assertThat(mockStorage.getRequests()).hasSize(1);
+    return ((ComposeObjectRequest) mockStorage.getRequests().get(0)).getCommonObjectRequestParams();
   }
 
   @Test

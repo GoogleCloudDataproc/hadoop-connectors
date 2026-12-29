@@ -77,6 +77,7 @@ import com.google.cloud.hadoop.gcsio.GoogleCloudStorage.ListPage;
 import com.google.cloud.hadoop.util.ApiErrorExtractor;
 import com.google.cloud.hadoop.util.AsyncWriteChannelOptions;
 import com.google.cloud.hadoop.util.InvocationIdContext;
+import com.google.cloud.hadoop.util.RedactedString;
 import com.google.cloud.hadoop.util.RetryHttpInitializer;
 import com.google.cloud.hadoop.util.RetryHttpInitializerOptions;
 import com.google.cloud.hadoop.util.testing.FakeCredentials;
@@ -4168,6 +4169,58 @@ public class GoogleCloudStorageTest {
     List<HttpRequest> requests = trackingRequestInitializerWithRetries.getAllRequests();
     assertThat(requests).hasSize(2);
     assertThat(requests.get(1).getUrl().getFirst("kmsKeyName")).isEqualTo("");
+  }
+
+  @Test
+  public void testComposeObjects_withEncryptionKey() throws Exception {
+    String encryptionKey = "CSX19s0epGWZP3h271Idu8xma2WhMuKT8ZisYfcjLM8=";
+    String encryptionKeyHash = "LpH4y6Bki5zIhYrjGo1J4BuSt12G/1B+n3FwORpdoyQ=";
+    GoogleCloudStorageOptions csekOptions =
+        GCS_OPTIONS.toBuilder()
+            .setEncryptionAlgorithm("AES256")
+            .setEncryptionKey(RedactedString.create(encryptionKey))
+            .setEncryptionKeyHash(RedactedString.create(encryptionKeyHash))
+            .build();
+
+    HttpHeaders composeHeaders = composeAndGetRequestHeaders(csekOptions);
+
+    assertThat(composeHeaders.getFirstHeaderStringValue("x-goog-encryption-algorithm"))
+        .isEqualTo("AES256");
+    assertThat(composeHeaders.getFirstHeaderStringValue("x-goog-encryption-key"))
+        .isEqualTo(encryptionKey);
+    assertThat(composeHeaders.getFirstHeaderStringValue("x-goog-encryption-key-sha256"))
+        .isEqualTo(encryptionKeyHash);
+    // Compose takes one key for the sources and the destination.
+    assertThat(composeHeaders).doesNotContainKey("x-goog-copy-source-encryption-key");
+  }
+
+  @Test
+  public void testComposeObjects_withoutEncryptionKey() throws Exception {
+    HttpHeaders composeHeaders = composeAndGetRequestHeaders(GCS_OPTIONS);
+
+    assertThat(composeHeaders).doesNotContainKey("x-goog-encryption-algorithm");
+    assertThat(composeHeaders).doesNotContainKey("x-goog-encryption-key");
+    assertThat(composeHeaders).doesNotContainKey("x-goog-encryption-key-sha256");
+  }
+
+  private HttpHeaders composeAndGetRequestHeaders(GoogleCloudStorageOptions options)
+      throws Exception {
+    StorageResourceId destinationId =
+        new StorageResourceId(BUCKET_NAME, "composedObject", /* generationId= */ 1L);
+    List<StorageResourceId> sources =
+        ImmutableList.of(
+            new StorageResourceId(BUCKET_NAME, "object1"),
+            new StorageResourceId(BUCKET_NAME, "object2"));
+    MockHttpTransport transport =
+        mockTransport(jsonDataResponse(newStorageObject(BUCKET_NAME, "composedObject")));
+    GoogleCloudStorage gcs =
+        mockedGcsImpl(options, transport, trackingRequestInitializerWithRetries);
+
+    gcs.composeObjects(sources, destinationId, CreateObjectOptions.DEFAULT_OVERWRITE);
+
+    List<HttpRequest> requests = trackingRequestInitializerWithRetries.getAllRequests();
+    assertThat(requests).hasSize(1);
+    return requests.get(0).getHeaders();
   }
 
   @Test
