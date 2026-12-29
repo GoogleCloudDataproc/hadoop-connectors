@@ -17,16 +17,20 @@
 package com.google.cloud.hadoop.gcsio;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
+import com.google.api.core.ApiFuture;
 import com.google.api.core.ApiFutures;
+import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
 import com.google.cloud.storage.BlobReadSession;
 import com.google.cloud.storage.Storage;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.MoreExecutors;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.channels.SeekableByteChannel;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -34,9 +38,14 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.mockito.stubbing.OngoingStubbing;
 
 @RunWith(JUnit4.class)
 public class GoogleCloudStorageClientBidiPoolingTest {
+
+  private static final StorageResourceId RESOURCE_ID = new StorageResourceId("bucket", "object");
+  private static final GoogleCloudStorageReadOptions FAST_FAIL_DISABLED =
+      GoogleCloudStorageReadOptions.builder().setFastFailOnNotFoundEnabled(false).build();
 
   private Storage mockStorage;
   private GoogleCloudStorageOptions options;
@@ -85,6 +94,7 @@ public class GoogleCloudStorageClientBidiPoolingTest {
 
     when(mockStorage.blobReadSession(eq(blobId)))
         .thenReturn(ApiFutures.immediateFuture(customSession));
+    stubObject(blobId, /* generation= */ 123L, /* size= */ 100L);
 
     gcsClient.multiOpen(ImmutableMap.of(resourceId, 100L));
     ConcurrentLinkedQueue<GoogleCloudStorageBidiReadChannel> queue =
@@ -102,8 +112,6 @@ public class GoogleCloudStorageClientBidiPoolingTest {
     assertThat(channel2).isInstanceOf(GoogleCloudStorageBidiReadChannel.class);
     // Verify blobReadSession was called exactly once (prewarming call is reused)
     verify(mockStorage, times(1)).blobReadSession(eq(blobId));
-    // Verify no metadata lookups were performed on checkout
-    verify(mockStorage, never()).get(any(BlobId.class), any(Storage.BlobGetOption[].class));
   }
 
   @Test
@@ -220,7 +228,7 @@ public class GoogleCloudStorageClientBidiPoolingTest {
   @Test
   public void testDoubleClose_doesNotDuplicateChannelInPool() throws Exception {
     StorageResourceId resourceId = new StorageResourceId("bucket", "object");
-    BlobId blobId = BlobId.of("bucket", "object");
+    BlobId blobId = BlobId.of("bucket", "object", 123L);
 
     BlobInfo mockBlobInfo = mock(BlobInfo.class);
     when(mockBlobInfo.getSize()).thenReturn(100L);
@@ -299,7 +307,7 @@ public class GoogleCloudStorageClientBidiPoolingTest {
   @Test
   public void testCheckoutChannel_prunesExpiredChannels() throws Exception {
     StorageResourceId resourceId = new StorageResourceId("bucket", "object");
-    BlobId blobId = BlobId.of("bucket", "object");
+    BlobId blobId = BlobId.of("bucket", "object", 123L);
 
     BlobInfo mockBlobInfo = mock(BlobInfo.class);
     when(mockBlobInfo.getSize()).thenReturn(100L);
@@ -410,7 +418,7 @@ public class GoogleCloudStorageClientBidiPoolingTest {
   @Test
   public void testCheckoutChannel_resetsPosition() throws Exception {
     StorageResourceId resourceId = new StorageResourceId("bucket", "object");
-    BlobId blobId = BlobId.of("bucket", "object");
+    BlobId blobId = BlobId.of("bucket", "object", 123L);
 
     BlobInfo mockBlobInfo = mock(BlobInfo.class);
     when(mockBlobInfo.getSize()).thenReturn((long) FakeBlobReadSession.TEST_STRING.length());
@@ -467,7 +475,7 @@ public class GoogleCloudStorageClientBidiPoolingTest {
   @Test
   public void testReturnChannel_afterClientClose_closesChannelImmediately() throws Exception {
     StorageResourceId resourceId = new StorageResourceId("bucket", "object");
-    BlobId blobId = BlobId.of("bucket", "object");
+    BlobId blobId = BlobId.of("bucket", "object", 123L);
 
     BlobInfo mockBlobInfo = mock(BlobInfo.class);
     when(mockBlobInfo.getSize()).thenReturn(100L);
@@ -507,7 +515,7 @@ public class GoogleCloudStorageClientBidiPoolingTest {
   @Test
   public void testCheckoutChannel_skipsClosedChannels() throws Exception {
     StorageResourceId resourceId = new StorageResourceId("bucket", "object");
-    BlobId blobId = BlobId.of("bucket", "object");
+    BlobId blobId = BlobId.of("bucket", "object", 123L);
 
     BlobInfo mockBlobInfo = mock(BlobInfo.class);
     when(mockBlobInfo.getSize()).thenReturn(100L);
@@ -562,7 +570,7 @@ public class GoogleCloudStorageClientBidiPoolingTest {
   @Test
   public void testReturnChannel_defersPoolReturnUntilVectoredReadsComplete() throws Exception {
     StorageResourceId resourceId = new StorageResourceId("bucket", "object");
-    BlobId blobId = BlobId.of("bucket", "object");
+    BlobId blobId = BlobId.of("bucket", "object", 123L);
 
     BlobInfo mockBlobInfo = mock(BlobInfo.class);
     when(mockBlobInfo.getSize()).thenReturn(100L);
@@ -631,5 +639,167 @@ public class GoogleCloudStorageClientBidiPoolingTest {
     assertThat(queue).isNotEmpty();
     assertThat(queue.peek()).isSameInstanceAs(channel);
     assertThat(channel.isOpen()).isTrue();
+  }
+
+  @Test
+  public void testOpen_overwrittenObject_doesNotReusePooledChannel() throws Exception {
+    stubSessions(session(/* generation= */ 1L, /* size= */ 100L), session(2L, 200L));
+    SeekableByteChannel staleChannel = gcsClient.open(itemInfo(/* generation= */ 1L, 100L));
+    staleChannel.close();
+
+    SeekableByteChannel channel = gcsClient.open(itemInfo(/* generation= */ 2L, 200L));
+
+    assertThat(channel).isNotSameInstanceAs(staleChannel);
+    assertThat(channel.size()).isEqualTo(200L);
+    assertThat(staleChannel.isOpen()).isFalse();
+  }
+
+  @Test
+  public void testOpen_unknownGeneration_doesNotReusePooledChannel() throws Exception {
+    stubSessions(session(/* generation= */ 1L, /* size= */ 100L), session(2L, 200L));
+    SeekableByteChannel staleChannel = gcsClient.open(itemInfo(/* generation= */ 1L, 100L));
+    staleChannel.close();
+
+    SeekableByteChannel channel = gcsClient.open(RESOURCE_ID, FAST_FAIL_DISABLED);
+
+    assertThat(channel).isNotSameInstanceAs(staleChannel);
+    assertThat(channel.size()).isEqualTo(200L);
+    verify(mockStorage, never()).get(any(BlobId.class), any());
+  }
+
+  @Test
+  public void testClose_unknownGeneration_doesNotReturnChannelToPool() throws Exception {
+    stubSessions(session(/* generation= */ 1L, /* size= */ 100L));
+
+    SeekableByteChannel channel = gcsClient.open(RESOURCE_ID, FAST_FAIL_DISABLED);
+    channel.close();
+
+    assertThat(channel.isOpen()).isFalse();
+    assertThat(gcsClient.getChannelPool().getIfPresent(RESOURCE_ID)).isNull();
+  }
+
+  @Test
+  public void testOpen_itemInfoWithoutGeneration_opensLiveObjectAndIsNotPooled() throws Exception {
+    stubSessions(session(/* generation= */ 1L, /* size= */ 100L));
+
+    // Item info from a listing that did not request the generation has generation 0.
+    SeekableByteChannel channel = gcsClient.open(itemInfo(/* generation= */ 0L, /* size= */ 100L));
+    channel.close();
+
+    verify(mockStorage).blobReadSession(BlobId.of("bucket", "object"));
+    assertThat(channel.isOpen()).isFalse();
+    assertThat(gcsClient.getChannelPool().getIfPresent(RESOURCE_ID)).isNull();
+  }
+
+  @Test
+  public void testOpen_deletedObject_throwsAndEvictsPooledChannel() throws Exception {
+    stubSessions(session(/* generation= */ 1L, /* size= */ 100L));
+    SeekableByteChannel staleChannel = gcsClient.open(itemInfo(/* generation= */ 1L, 100L));
+    staleChannel.close();
+
+    assertThrows(
+        FileNotFoundException.class,
+        () -> gcsClient.open(GoogleCloudStorageItemInfo.createNotFound(RESOURCE_ID)));
+
+    assertThat(staleChannel.isOpen()).isFalse();
+    assertThat(gcsClient.getChannelPool().getIfPresent(RESOURCE_ID)).isNull();
+  }
+
+  @Test
+  public void testOpen_explicitGeneration_reusesMatchingPooledChannel() throws Exception {
+    stubSessions(session(/* generation= */ 1L, /* size= */ 100L));
+    SeekableByteChannel pooledChannel = gcsClient.open(itemInfo(/* generation= */ 1L, 100L));
+    pooledChannel.close();
+
+    SeekableByteChannel channel =
+        gcsClient.open(new StorageResourceId("bucket", "object", 1L), FAST_FAIL_DISABLED);
+
+    assertThat(channel).isSameInstanceAs(pooledChannel);
+  }
+
+  @Test
+  public void testOpen_explicitGeneration_doesNotReuseOtherGeneration() throws Exception {
+    stubSessions(session(/* generation= */ 2L, /* size= */ 200L), session(1L, 100L));
+    SeekableByteChannel newerChannel = gcsClient.open(itemInfo(/* generation= */ 2L, 200L));
+    newerChannel.close();
+
+    SeekableByteChannel channel =
+        gcsClient.open(new StorageResourceId("bucket", "object", 1L), FAST_FAIL_DISABLED);
+
+    assertThat(channel).isNotSameInstanceAs(newerChannel);
+    assertThat(channel.size()).isEqualTo(100L);
+    verify(mockStorage).blobReadSession(BlobId.of("bucket", "object", 1L));
+  }
+
+  @Test
+  public void testOpen_explicitGeneration_reusesItWhenLiveGenerationIsNewer() throws Exception {
+    stubSessions(session(/* generation= */ 1L, /* size= */ 100L));
+    SeekableByteChannel pooledChannel = gcsClient.open(itemInfo(/* generation= */ 1L, 100L));
+    pooledChannel.close();
+    stubObject(BlobId.of("bucket", "object"), /* generation= */ 2L, /* size= */ 200L);
+    stubObject(BlobId.of("bucket", "object", 1L), /* generation= */ 1L, /* size= */ 100L);
+
+    SeekableByteChannel channel = gcsClient.open(new StorageResourceId("bucket", "object", 1L));
+
+    assertThat(channel).isSameInstanceAs(pooledChannel);
+  }
+
+  @Test
+  public void testOpen_staleChannelAheadOfMatchingChannel_reusesMatchingChannel() throws Exception {
+    stubSessions(session(/* generation= */ 1L, /* size= */ 100L), session(2L, 200L));
+    SeekableByteChannel staleChannel = gcsClient.open(itemInfo(/* generation= */ 1L, 100L));
+    SeekableByteChannel matchingChannel = gcsClient.open(itemInfo(/* generation= */ 2L, 200L));
+    staleChannel.close();
+    matchingChannel.close();
+
+    SeekableByteChannel channel = gcsClient.open(itemInfo(/* generation= */ 2L, 200L));
+
+    assertThat(channel).isSameInstanceAs(matchingChannel);
+    assertThat(channel.isOpen()).isTrue();
+    assertThat(staleChannel.isOpen()).isFalse();
+  }
+
+  private static GoogleCloudStorageItemInfo itemInfo(long generation, long size) {
+    return GoogleCloudStorageItemInfo.createObject(
+        RESOURCE_ID,
+        /* creationTime= */ 0,
+        /* modificationTime= */ 0,
+        size,
+        /* contentType= */ null,
+        /* contentEncoding= */ null,
+        /* metadata= */ null,
+        generation,
+        /* metaGeneration= */ 1,
+        /* verificationAttributes= */ null);
+  }
+
+  private static BlobReadSession session(long generation, long size) {
+    BlobInfo blobInfo = mock(BlobInfo.class);
+    when(blobInfo.getSize()).thenReturn(size);
+    when(blobInfo.getGeneration()).thenReturn(generation);
+    return new FakeBlobReadSession() {
+      @Override
+      public BlobInfo getBlobInfo() {
+        return blobInfo;
+      }
+    };
+  }
+
+  private void stubSessions(BlobReadSession first, BlobReadSession... rest) {
+    OngoingStubbing<ApiFuture<BlobReadSession>> stubbing =
+        when(mockStorage.blobReadSession(any(BlobId.class)))
+            .thenReturn(ApiFutures.immediateFuture(first));
+    for (BlobReadSession session : rest) {
+      stubbing = stubbing.thenReturn(ApiFutures.immediateFuture(session));
+    }
+  }
+
+  private void stubObject(BlobId blobId, long generation, long size) {
+    Blob blob = mock(Blob.class);
+    when(blob.getBucket()).thenReturn("bucket");
+    when(blob.getName()).thenReturn("object");
+    when(blob.getSize()).thenReturn(size);
+    when(blob.getGeneration()).thenReturn(generation);
+    when(mockStorage.get(eq(blobId), any())).thenReturn(blob);
   }
 }

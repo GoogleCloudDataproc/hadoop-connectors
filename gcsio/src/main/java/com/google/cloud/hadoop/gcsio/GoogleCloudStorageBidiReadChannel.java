@@ -32,6 +32,8 @@ import com.google.cloud.storage.*;
 import com.google.cloud.storage.ZeroCopySupport.DisposableByteString;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.protobuf.ByteString;
 import java.io.EOFException;
 import java.io.FileNotFoundException;
@@ -44,6 +46,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,6 +57,12 @@ import javax.annotation.Nullable;
 public final class GoogleCloudStorageBidiReadChannel implements ReadVectoredSeekableByteChannel {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
   private static final int EOF = -1;
+  // Runs work that must finish even after the client is closed, when boundedThreadPool rejects
+  // tasks. The work can block, so it must not run on the thread that completes a session. Idle
+  // threads exit after a minute, so the executor does not have to be shut down.
+  private static final ExecutorService BACKGROUND_EXECUTOR =
+      Executors.newCachedThreadPool(
+          new ThreadFactoryBuilder().setNameFormat("bidi-background-%d").setDaemon(true).build());
   private StorageResourceId resourceId;
   private BlobId blobId;
   private volatile ApiFuture<BlobReadSession> sessionFuture;
@@ -122,10 +131,9 @@ public final class GoogleCloudStorageBidiReadChannel implements ReadVectoredSeek
       fetchMetadata();
     }
 
+    // Reads the field, not the parameter, because initMetadata() adds the generation to the field.
     Long generationId =
-        resourceId.getGenerationId() == StorageResourceId.UNKNOWN_GENERATION_ID
-            ? null
-            : resourceId.getGenerationId();
+        this.resourceId.getGenerationId() > 0 ? this.resourceId.getGenerationId() : null;
 
     this.blobId = BlobId.of(resourceId.getBucketName(), resourceId.getObjectName(), generationId);
     this.sessionFuture = storage.blobReadSession(blobId);
@@ -140,6 +148,12 @@ public final class GoogleCloudStorageBidiReadChannel implements ReadVectoredSeek
       } catch (InterruptedException | ExecutionException | TimeoutException e) {
         failed = true;
         GoogleCloudStorageEventBus.postOnException();
+        if (e instanceof InterruptedException) {
+          Thread.currentThread().interrupt();
+        }
+        if (isNotFound(e)) {
+          throw createFileNotFoundException(resourceId, new IOException(e));
+        }
         throw new IOException("Failed to get BlobReadSession", e);
       }
       this.blobReadSession = readSession;
@@ -290,11 +304,7 @@ public final class GoogleCloudStorageBidiReadChannel implements ReadVectoredSeek
         if (blobReadSession != null) {
           blobReadSession.close();
         } else if (sessionFuture != null) {
-          if (sessionFuture.isDone()) {
-            closeCompletedSessionFuture();
-          } else {
-            sessionFuture.cancel(true);
-          }
+          closeSession(sessionFuture);
         }
       } catch (Exception e) {
         GoogleCloudStorageEventBus.postOnException();
@@ -307,9 +317,20 @@ public final class GoogleCloudStorageBidiReadChannel implements ReadVectoredSeek
     }
   }
 
-  private void closeCompletedSessionFuture() {
+  /** Closes the session, or waits in the background to close it if it is still opening. */
+  private void closeSession(ApiFuture<BlobReadSession> session) {
+    if (session.isDone()) {
+      closeOpenedSession(session);
+    } else {
+      // Cancelling the future would leave the session's stream open.
+      session.addListener(() -> closeOpenedSession(session), BACKGROUND_EXECUTOR);
+    }
+  }
+
+  private void closeOpenedSession(ApiFuture<BlobReadSession> session) {
     try {
-      BlobReadSession readSession = sessionFuture.get();
+      // Unlike get(), getDone() also returns the session if the thread is interrupted.
+      BlobReadSession readSession = Futures.getDone(session);
       if (readSession != null) {
         readSession.close();
       }
@@ -740,10 +761,8 @@ public final class GoogleCloudStorageBidiReadChannel implements ReadVectoredSeek
         // If the future failed, the network call failed (e.g. 404 Not Found).
         // We extract the underlying cause and immediately throw to prevent a redundant fallback
         // call.
-        Throwable cause = e.getCause();
-        if (cause instanceof StorageException && ((StorageException) cause).getCode() == 404) {
-          throw createFileNotFoundException(
-              resourceId.getBucketName(), resourceId.getObjectName(), new IOException(e));
+        if (isNotFound(e)) {
+          throw createFileNotFoundException(resourceId, new IOException(e));
         }
         logger.atWarning().withCause(e).log(
             "Failed to get metadata from BlobReadSession future for '%s'", resourceId);
@@ -758,6 +777,11 @@ public final class GoogleCloudStorageBidiReadChannel implements ReadVectoredSeek
       logger.atInfo().log("Fallback to explicit metadata fetch for '%s'", resourceId);
       fetchMetadata();
     }
+  }
+
+  private static boolean isNotFound(Exception sessionFailure) {
+    Throwable cause = sessionFailure.getCause();
+    return cause instanceof StorageException && ((StorageException) cause).getCode() == 404;
   }
 
   private BlobInfo handleSizeMismatch(BlobReadSession staleSession, long realSize)

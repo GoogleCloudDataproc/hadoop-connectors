@@ -1348,19 +1348,7 @@ public class GoogleCloudStorageClientImpl extends ForwardingGoogleCloudStorage
     // storage.get(gcsItemInfo.getBucketName()).getLocationType() here instead of
     // flag
     if (storageOptions.isBidiEnabled()) {
-      GoogleCloudStorageBidiReadChannel channel =
-          checkoutChannel(resourceId, gcsItemInfo, readOptions);
-      if (channel != null) {
-        return channel;
-      }
-      return new GoogleCloudStorageBidiReadChannel(
-          storageWrapper.getStorage(),
-          resourceId,
-          gcsItemInfo,
-          readOptions,
-          getBoundedThreadPool(readOptions.getBidiThreadCount()),
-          /* isSpeculativeMetadata= */ false,
-          /* callback= */ this);
+      return openBidiChannel(resourceId, gcsItemInfo, readOptions);
     } else {
       return new GoogleCloudStorageClientReadChannel(
           storageWrapper.getStorage(),
@@ -1370,6 +1358,55 @@ public class GoogleCloudStorageClientImpl extends ForwardingGoogleCloudStorage
           errorExtractor,
           storageOptions);
     }
+  }
+
+  private GoogleCloudStorageBidiReadChannel openBidiChannel(
+      StorageResourceId resourceId,
+      @Nullable GoogleCloudStorageItemInfo itemInfo,
+      GoogleCloudStorageReadOptions readOptions)
+      throws IOException {
+    if (itemInfo != null && !itemInfo.exists()) {
+      invalidate(resourceId);
+      GoogleCloudStorageEventBus.postOnException();
+      throw createFileNotFoundException(resourceId, /* cause= */ null);
+    }
+
+    long generation = getRequestedGeneration(resourceId, itemInfo);
+    boolean isGenerationKnown = generation != StorageResourceId.UNKNOWN_GENERATION_ID;
+    if (isGenerationKnown) {
+      GoogleCloudStorageBidiReadChannel channel =
+          checkoutChannel(resourceId, generation, readOptions);
+      if (channel != null) {
+        return channel;
+      }
+    }
+
+    // Opens without a known generation never take channels from the pool, so returning their
+    // channels to it would only pile up open sessions.
+    BidiChannelCallback poolCallback = isGenerationKnown ? this : null;
+    return new GoogleCloudStorageBidiReadChannel(
+        storageWrapper.getStorage(),
+        resourceId,
+        itemInfo,
+        readOptions,
+        getBoundedThreadPool(readOptions.getBidiThreadCount()),
+        /* isSpeculativeMetadata= */ false,
+        poolCallback);
+  }
+
+  /**
+   * Returns the generation to read, or {@link StorageResourceId#UNKNOWN_GENERATION_ID} if neither
+   * argument has one. A generation set on {@code resourceId} wins, because the caller asked for it.
+   */
+  private static long getRequestedGeneration(
+      StorageResourceId resourceId, @Nullable GoogleCloudStorageItemInfo itemInfo) {
+    if (resourceId.getGenerationId() > 0) {
+      return resourceId.getGenerationId();
+    }
+    if (itemInfo != null && itemInfo.getContentGeneration() > 0) {
+      return itemInfo.getContentGeneration();
+    }
+    return StorageResourceId.UNKNOWN_GENERATION_ID;
   }
 
   @Override
@@ -1448,12 +1485,9 @@ public class GoogleCloudStorageClientImpl extends ForwardingGoogleCloudStorage
   }
 
   private GoogleCloudStorageBidiReadChannel checkoutChannel(
-      StorageResourceId resourceId,
-      GoogleCloudStorageItemInfo itemInfo,
-      GoogleCloudStorageReadOptions readOptions) {
-    StorageResourceId normalizedKey = normalizeKey(resourceId);
+      StorageResourceId resourceId, long generation, GoogleCloudStorageReadOptions readOptions) {
     ConcurrentLinkedQueue<GoogleCloudStorageBidiReadChannel> queue =
-        channelPool.getIfPresent(normalizedKey);
+        channelPool.getIfPresent(normalizeKey(resourceId));
     if (queue == null) {
       return null;
     }
@@ -1461,23 +1495,11 @@ public class GoogleCloudStorageClientImpl extends ForwardingGoogleCloudStorage
     GoogleCloudStorageBidiReadChannel channel;
     while ((channel = queue.poll()) != null) {
       if (channel.isOpen() && !isIdleAndClose(channel, readOptions)) {
-        if (itemInfo == null || itemInfo.getContentGeneration() == 0) {
+        if (channel.getGeneration() == generation) {
           channel.resetState();
           return channel;
         }
-        try {
-          channel.ensureMetadataInitialized();
-          if (channel.getGeneration() == itemInfo.getContentGeneration()) {
-            channel.resetState();
-            return channel;
-          }
-          channel.actualClose();
-          channelPool.invalidate(normalizedKey);
-          return null;
-        } catch (IOException e) {
-          logger.atWarning().withCause(e).log("Failed to initialize metadata for cached channel");
-          channel.actualClose();
-        }
+        channel.actualClose();
       }
     }
     return null;
