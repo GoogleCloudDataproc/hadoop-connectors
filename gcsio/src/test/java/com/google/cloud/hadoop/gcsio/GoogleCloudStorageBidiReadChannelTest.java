@@ -23,6 +23,7 @@ import static org.mockito.Mockito.*;
 
 import com.google.api.core.ApiFuture;
 import com.google.api.core.ApiFutures;
+import com.google.api.core.SettableApiFuture;
 import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -98,6 +100,141 @@ public class GoogleCloudStorageBidiReadChannelTest {
 
     assertThat(e).hasMessageThat().isEqualTo("Failed to get BlobReadSession");
     assertThat(e).hasCauseThat().isInstanceOf(ExecutionException.class);
+  }
+
+  @Test
+  public void read_whenSessionIsNotFound_throwsFileNotFoundException() throws IOException {
+    Storage storage = mock(Storage.class);
+    when(storage.blobReadSession(any()))
+        .thenReturn(ApiFutures.immediateFailedFuture(new StorageException(404, "Not Found")));
+    GoogleCloudStorageBidiReadChannel channel =
+        new GoogleCloudStorageBidiReadChannel(
+            storage,
+            RESOURCE_ID,
+            DEFAULT_ITEM_INFO,
+            GoogleCloudStorageReadOptions.builder().build(),
+            Executors.newSingleThreadExecutor());
+
+    assertThrows(FileNotFoundException.class, () -> channel.read(ByteBuffer.allocate(1)));
+  }
+
+  @Test
+  public void constructor_withItemInfo_opensSessionOnItemGeneration() throws IOException {
+    Storage storage = mock(Storage.class);
+
+    new GoogleCloudStorageBidiReadChannel(
+        storage,
+        RESOURCE_ID,
+        DEFAULT_ITEM_INFO,
+        GoogleCloudStorageReadOptions.builder().build(),
+        Executors.newSingleThreadExecutor());
+
+    verify(storage)
+        .blobReadSession(
+            BlobId.of(
+                TEST_BUCKET_NAME, TEST_OBJECT_NAME, DEFAULT_ITEM_INFO.getContentGeneration()));
+  }
+
+  @Test
+  public void constructor_whenFastFailFetchesMetadata_opensSessionOnFetchedGeneration()
+      throws IOException {
+    Storage storage = mock(Storage.class);
+    Blob blob = mock(Blob.class);
+    when(blob.getSize()).thenReturn(1024L);
+    when(blob.getGeneration()).thenReturn(7L);
+    when(storage.get(any(BlobId.class), any(Storage.BlobGetOption.class))).thenReturn(blob);
+
+    new GoogleCloudStorageBidiReadChannel(
+        storage,
+        RESOURCE_ID,
+        /* itemInfo= */ null,
+        GoogleCloudStorageReadOptions.builder().setFastFailOnNotFoundEnabled(true).build(),
+        Executors.newSingleThreadExecutor());
+
+    verify(storage).blobReadSession(BlobId.of(TEST_BUCKET_NAME, TEST_OBJECT_NAME, 7L));
+  }
+
+  @Test
+  public void close_whileSessionIsOpening_closesSessionOnceItIsOpen() throws IOException {
+    SettableApiFuture<BlobReadSession> sessionFuture = SettableApiFuture.create();
+    Storage storage = mock(Storage.class);
+    when(storage.blobReadSession(any())).thenReturn(sessionFuture);
+    GoogleCloudStorageBidiReadChannel channel =
+        new GoogleCloudStorageBidiReadChannel(
+            storage,
+            RESOURCE_ID,
+            DEFAULT_ITEM_INFO,
+            GoogleCloudStorageReadOptions.builder().build(),
+            Executors.newSingleThreadExecutor());
+    BlobReadSession session = mock(BlobReadSession.class);
+
+    channel.close();
+    sessionFuture.set(session);
+
+    verify(session, timeout(5_000)).close();
+  }
+
+  @Test
+  public void close_onInterruptedThread_closesSessionAndKeepsInterrupt() throws IOException {
+    BlobReadSession session = mock(BlobReadSession.class);
+    SettableApiFuture<BlobReadSession> sessionFuture = SettableApiFuture.create();
+    sessionFuture.set(session);
+    Storage storage = mock(Storage.class);
+    when(storage.blobReadSession(any())).thenReturn(sessionFuture);
+    GoogleCloudStorageBidiReadChannel channel =
+        new GoogleCloudStorageBidiReadChannel(
+            storage,
+            RESOURCE_ID,
+            DEFAULT_ITEM_INFO,
+            GoogleCloudStorageReadOptions.builder().build(),
+            Executors.newSingleThreadExecutor());
+
+    Thread.currentThread().interrupt();
+    channel.close();
+
+    assertThat(Thread.interrupted()).isTrue();
+    verify(session).close();
+  }
+
+  @Test
+  public void close_afterThreadPoolShutdown_closesSessionOnceItIsOpen() throws IOException {
+    SettableApiFuture<BlobReadSession> sessionFuture = SettableApiFuture.create();
+    Storage storage = mock(Storage.class);
+    when(storage.blobReadSession(any())).thenReturn(sessionFuture);
+    ExecutorService threadPool = Executors.newSingleThreadExecutor();
+    GoogleCloudStorageBidiReadChannel channel =
+        new GoogleCloudStorageBidiReadChannel(
+            storage,
+            RESOURCE_ID,
+            DEFAULT_ITEM_INFO,
+            GoogleCloudStorageReadOptions.builder().build(),
+            threadPool);
+    BlobReadSession session = mock(BlobReadSession.class);
+
+    channel.close();
+    // Closing the client shuts down its thread pool. A shared Storage client stays open.
+    threadPool.shutdown();
+    sessionFuture.set(session);
+
+    verify(session, timeout(5_000)).close();
+  }
+
+  @Test
+  public void read_interruptedWhileSessionIsOpening_keepsInterrupt() throws IOException {
+    Storage storage = mock(Storage.class);
+    when(storage.blobReadSession(any())).thenReturn(SettableApiFuture.create());
+    GoogleCloudStorageBidiReadChannel channel =
+        new GoogleCloudStorageBidiReadChannel(
+            storage,
+            RESOURCE_ID,
+            DEFAULT_ITEM_INFO,
+            GoogleCloudStorageReadOptions.builder().build(),
+            Executors.newSingleThreadExecutor());
+
+    Thread.currentThread().interrupt();
+    assertThrows(IOException.class, () -> channel.read(ByteBuffer.allocate(10)));
+
+    assertThat(Thread.interrupted()).isTrue();
   }
 
   // TODO(dhritichopra): Remove test after support for Gzip is added
