@@ -192,7 +192,7 @@
 
 ### Encryption ([CSEK](https://cloud.google.com/storage/docs/encryption/customer-supplied-keys))
 
-**Note:** For `STORAGE_CLIENT` (gRPC), CSEK is supported for Rewrite/Copy/Move operations and non-Bidi Reads, but ignored for `create` (Write) operations and Bidi Reads.
+**Note:** For `STORAGE_CLIENT` (gRPC), CSEK is supported for Write, Compose and Rewrite/Copy/Move operations and non-Bidi Reads. It is ignored for Bidi Reads and when creating empty objects in `RAPID` buckets.
 
 *   `fs.gs.encryption.algorithm` (not set by default)
 

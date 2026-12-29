@@ -2864,7 +2864,9 @@ public class GoogleCloudStorageImpl implements GoogleCloudStorage {
       RequestT request, String bucketName) {
     setRequesterPaysProject(request, bucketName);
 
-    if (request instanceof Storage.Objects.Get || request instanceof Storage.Objects.Insert) {
+    if (request instanceof Storage.Objects.Get
+        || request instanceof Storage.Objects.Insert
+        || request instanceof Storage.Objects.Compose) {
       setEncryptionHeaders(request);
     }
 

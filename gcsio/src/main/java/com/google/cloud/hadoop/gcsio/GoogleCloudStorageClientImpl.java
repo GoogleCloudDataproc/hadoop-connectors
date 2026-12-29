@@ -1678,6 +1678,9 @@ public class GoogleCloudStorageClientImpl extends ForwardingGoogleCloudStorage
     if (options.getKmsKeyName() != null) {
       targetOptions.add(BlobTargetOption.kmsKeyName(options.getKmsKeyName()));
     }
+    if (storageOptions.getEncryptionKey() != null) {
+      targetOptions.add(BlobTargetOption.encryptionKey(storageOptions.getEncryptionKey().value()));
+    }
     ComposeRequest request =
         ComposeRequest.newBuilder()
             .addSource(

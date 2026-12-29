@@ -30,6 +30,7 @@ import com.google.cloud.hadoop.gcsio.StorageResourceId;
 import com.google.cloud.hadoop.gcsio.integration.GoogleCloudStorageTestHelper.TestBucketHelper;
 import com.google.cloud.hadoop.util.RedactedString;
 import com.google.common.collect.ImmutableList;
+import com.google.common.primitives.Bytes;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
@@ -134,6 +135,37 @@ public class CsekEncryptionIntegrationTest {
         dstBucketName, ImmutableList.of(dstResourceId.getObjectName()));
 
     assertObjectContent(gcs, dstResourceId, partition, partitionsCount);
+  }
+
+  @Test
+  public void composeObjects() throws IOException {
+    String bucketName = bucketHelper.getUniqueBucketName("compose");
+    StorageResourceId destinationId = new StorageResourceId(bucketName, "obj");
+    StorageResourceId tailId = new StorageResourceId(bucketName, "tail");
+
+    GoogleCloudStorage gcs = makeStorage(getCsekStorageOptions().build());
+    try {
+      gcs.createBucket(bucketName);
+      byte[] head = writeObject(gcs, destinationId, /* partitionSize= */ 1024);
+      byte[] tail = writeObject(gcs, tailId, /* partitionSize= */ 1024);
+
+      gcs.composeObjects(
+          ImmutableList.of(destinationId, tailId),
+          destinationId,
+          CreateObjectOptions.DEFAULT_OVERWRITE);
+
+      assertObjectContent(gcs, destinationId, Bytes.concat(head, tail));
+    } finally {
+      gcs.close();
+    }
+
+    GoogleCloudStorage gcsWithoutEncryption =
+        makeStorage(GoogleCloudStorageTestHelper.getStandardOptionBuilder().build());
+    try (SeekableByteChannel readChannel = gcsWithoutEncryption.open(destinationId)) {
+      assertThrows(IOException.class, () -> readChannel.read(ByteBuffer.allocate(1)));
+    } finally {
+      gcsWithoutEncryption.close();
+    }
   }
 
   private GoogleCloudStorage makeStorage(GoogleCloudStorageOptions options) throws IOException {
