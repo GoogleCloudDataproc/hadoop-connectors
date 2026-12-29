@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -33,6 +34,8 @@ import com.google.cloud.gcs.analyticscore.client.GcsFileSystem;
 import com.google.cloud.gcs.analyticscore.client.GcsItemId;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageInputStream;
 import com.google.cloud.hadoop.gcsio.FileInfo;
+import com.google.cloud.hadoop.gcsio.GenerationPinnedSeekableByteChannel;
+import com.google.cloud.hadoop.gcsio.GoogleCloudStorage;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystem;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageItemInfo;
@@ -45,9 +48,13 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntFunction;
 import org.apache.hadoop.fs.FileRange;
 import org.apache.hadoop.fs.FileSystem;
@@ -66,6 +73,7 @@ public class GoogleHadoopFSInputStreamTest {
   private AutoCloseable mocks;
 
   @Mock private GoogleHadoopFileSystem mockGhfs;
+  @Mock private GoogleCloudStorage mockGcs;
   @Mock private GoogleCloudStorageFileSystem mockGcsFs;
   @Mock private GcsFileSystem mockAnalyticsGcsFs;
   @Mock private GoogleCloudStorageInputStream mockAnalyticsInputStream;
@@ -83,6 +91,7 @@ public class GoogleHadoopFSInputStreamTest {
   private FileSystem.Statistics statistics;
   private final GhfsGlobalStorageStatistics globalStorageStatistics =
       new GhfsGlobalStorageStatistics();
+  private VectoredIOImpl vectoredIO;
 
   @Before
   public void setUp() {
@@ -133,6 +142,10 @@ public class GoogleHadoopFSInputStreamTest {
 
   @After
   public void tearDown() throws Exception {
+    if (vectoredIO != null) {
+      vectoredIO.close();
+      vectoredIO = null;
+    }
     if (mocks != null) {
       mocks.close();
     }
@@ -390,5 +403,230 @@ public class GoogleHadoopFSInputStreamTest {
     verify(mockAnalyticsInputStream).readVectored(anyList(), eq(allocate));
     assertThat(range.getData().isCompletedExceptionally()).isFalse();
     verify(mockGcsFs, never()).getFileInfoObject(any());
+  }
+
+  @Test
+  public void readVectored_fastFailDisabled_usesAlreadyPinnedChannelGenerationWithoutSizeCall()
+      throws Exception {
+    GoogleCloudStorageReadOptions readOptions = setUpDefaultVectoredRead(/* fastFail= */ false);
+    byte[] data = "0123456789abcdefghij".getBytes(StandardCharsets.UTF_8);
+    StorageResourceId pinnedId = new StorageResourceId("test-bucket", "test-file", 42L);
+    GenerationPinnedSeekableByteChannel primaryChannel =
+        mock(GenerationPinnedSeekableByteChannel.class);
+    when(primaryChannel.getGeneration()).thenReturn(42L);
+    when(mockGcsFs.open(eq(gcsPath), eq(readOptions))).thenReturn(primaryChannel);
+    when(mockGcs.open(eq(pinnedId), any())).thenAnswer(inv -> newByteArrayChannel(data));
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+
+    FileRange range = FileRange.createFileRange(2L, 5);
+    inputStream.readVectored(List.of(range), ByteBuffer::allocate);
+
+    ByteBuffer result = range.getData().get(5, TimeUnit.SECONDS);
+    assertThat(result.array()).isEqualTo("23456".getBytes(StandardCharsets.UTF_8));
+    verify(primaryChannel, never()).size();
+    verify(mockGcs).open(eq(pinnedId), any());
+    verify(mockGcsFs, times(1)).open(eq(gcsPath), any());
+  }
+
+  @Test
+  public void readVectored_fastFailDisabled_fetchesGenerationOnceWhenUnpinnedAndReusesIt()
+      throws Exception {
+    GoogleCloudStorageReadOptions readOptions = setUpDefaultVectoredRead(/* fastFail= */ false);
+    byte[] data = "0123456789abcdefghij".getBytes(StandardCharsets.UTF_8);
+    StorageResourceId pinnedId = new StorageResourceId("test-bucket", "test-file", 42L);
+    AtomicLong generation = new AtomicLong(StorageResourceId.UNKNOWN_GENERATION_ID);
+    GenerationPinnedSeekableByteChannel primaryChannel =
+        mock(GenerationPinnedSeekableByteChannel.class);
+    when(primaryChannel.getGeneration()).thenAnswer(inv -> generation.get());
+    when(primaryChannel.size())
+        .thenAnswer(
+            inv -> {
+              generation.set(42L);
+              return (long) data.length;
+            });
+    when(mockGcsFs.open(eq(gcsPath), eq(readOptions))).thenReturn(primaryChannel);
+    when(mockGcs.open(eq(pinnedId), any())).thenAnswer(inv -> newByteArrayChannel(data));
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+
+    FileRange firstRange = FileRange.createFileRange(0L, 4);
+    inputStream.readVectored(List.of(firstRange), ByteBuffer::allocate);
+    assertThat(firstRange.getData().get(5, TimeUnit.SECONDS).array())
+        .isEqualTo("0123".getBytes(StandardCharsets.UTF_8));
+
+    FileRange secondRange = FileRange.createFileRange(4L, 4);
+    inputStream.readVectored(List.of(secondRange), ByteBuffer::allocate);
+    assertThat(secondRange.getData().get(5, TimeUnit.SECONDS).array())
+        .isEqualTo("4567".getBytes(StandardCharsets.UTF_8));
+
+    verify(primaryChannel, times(1)).size();
+    verify(mockGcs, times(2)).open(eq(pinnedId), any());
+    verify(mockGcsFs, times(1)).open(eq(gcsPath), any());
+  }
+
+  @Test
+  public void readVectored_fastFailDisabled_missingObject_throwsAndOpensNoRangeChannels()
+      throws Exception {
+    GoogleCloudStorageReadOptions readOptions = setUpDefaultVectoredRead(/* fastFail= */ false);
+    GenerationPinnedSeekableByteChannel primaryChannel =
+        mock(GenerationPinnedSeekableByteChannel.class);
+    when(primaryChannel.getGeneration()).thenReturn(StorageResourceId.UNKNOWN_GENERATION_ID);
+    when(primaryChannel.size()).thenThrow(new FileNotFoundException("not found"));
+    when(mockGcsFs.open(eq(gcsPath), eq(readOptions))).thenReturn(primaryChannel);
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+
+    assertThrows(
+        FileNotFoundException.class,
+        () ->
+            inputStream.readVectored(
+                List.of(FileRange.createFileRange(0L, 5)), ByteBuffer::allocate));
+
+    verify(mockDurationTracker).failed();
+    verify(mockGcs, never()).open(any(StorageResourceId.class), any());
+    verify(mockGcsFs, times(1)).open(eq(gcsPath), any());
+  }
+
+  @Test
+  public void readVectored_fastFailDisabled_nonPositiveGenerationAfterSize_throwsIOException()
+      throws Exception {
+    GoogleCloudStorageReadOptions readOptions = setUpDefaultVectoredRead(/* fastFail= */ false);
+    GenerationPinnedSeekableByteChannel primaryChannel =
+        mock(GenerationPinnedSeekableByteChannel.class);
+    when(primaryChannel.getGeneration()).thenReturn(0L);
+    when(primaryChannel.size()).thenReturn(100L);
+    when(mockGcsFs.open(eq(gcsPath), eq(readOptions))).thenReturn(primaryChannel);
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+
+    IOException thrown =
+        assertThrows(
+            IOException.class,
+            () ->
+                inputStream.readVectored(
+                    List.of(FileRange.createFileRange(0L, 5)), ByteBuffer::allocate));
+
+    assertThat(thrown).hasMessageThat().contains("Failed to resolve a valid generation");
+    verify(mockGcs, never()).open(any(StorageResourceId.class), any());
+    verify(mockGcsFs, times(1)).open(eq(gcsPath), any());
+  }
+
+  @Test
+  public void readVectored_fastFailDisabled_whenClosed_throwsAndDoesNotFetchSize()
+      throws Exception {
+    GoogleCloudStorageReadOptions readOptions = setUpDefaultVectoredRead(/* fastFail= */ false);
+    GenerationPinnedSeekableByteChannel primaryChannel =
+        mock(GenerationPinnedSeekableByteChannel.class);
+    when(primaryChannel.getGeneration()).thenReturn(StorageResourceId.UNKNOWN_GENERATION_ID);
+    when(mockGcsFs.open(eq(gcsPath), eq(readOptions))).thenReturn(primaryChannel);
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+    inputStream.close();
+
+    assertThrows(
+        IOException.class,
+        () ->
+            inputStream.readVectored(
+                List.of(FileRange.createFileRange(0L, 5)), ByteBuffer::allocate));
+
+    verify(primaryChannel, never()).size();
+    verify(mockGcs, never()).open(any(StorageResourceId.class), any());
+    verify(mockGcsFs, times(1)).open(eq(gcsPath), any());
+  }
+
+  @Test
+  public void readVectored_fastFailEnabled_usesFileInfoWithoutCheckingChannelGeneration()
+      throws Exception {
+    setUpDefaultVectoredRead(/* fastFail= */ true);
+    byte[] data = "0123456789abcdefghij".getBytes(StandardCharsets.UTF_8);
+    GenerationPinnedSeekableByteChannel primaryChannel =
+        mock(GenerationPinnedSeekableByteChannel.class);
+    when(mockGcsFs.getFileInfoObject(gcsPath)).thenReturn(fileInfo);
+    when(mockGcsFs.open(eq(fileInfo), any()))
+        .thenAnswer(
+            inv -> {
+              GoogleCloudStorageReadOptions options = inv.getArgument(1);
+              return options.isReadExactRequestedBytesEnabled()
+                  ? newByteArrayChannel(data)
+                  : primaryChannel;
+            });
+    GoogleHadoopFSInputStream inputStream =
+        GoogleHadoopFSInputStream.create(mockGhfs, gcsPath, statistics);
+
+    FileRange range = FileRange.createFileRange(3L, 4);
+    inputStream.readVectored(List.of(range), ByteBuffer::allocate);
+
+    ByteBuffer result = range.getData().get(5, TimeUnit.SECONDS);
+    assertThat(result.array()).isEqualTo("3456".getBytes(StandardCharsets.UTF_8));
+    verify(mockGcsFs, times(2)).open(eq(fileInfo), any());
+    verify(primaryChannel, never()).size();
+    verify(primaryChannel, never()).getGeneration();
+    verify(mockGcs, never()).open(any(StorageResourceId.class), any());
+  }
+
+  private GoogleCloudStorageReadOptions setUpDefaultVectoredRead(boolean fastFail) {
+    GoogleCloudStorageReadOptions readOptions =
+        GoogleCloudStorageReadOptions.builder().setFastFailOnNotFoundEnabled(fastFail).build();
+    vectoredIO = new VectoredIOImpl(VectoredReadOptions.DEFAULT, globalStorageStatistics);
+    when(mockGhfs.isAnalyticsCoreEnabled()).thenReturn(false);
+    when(mockCloudStorageOptions.getReadChannelOptions()).thenReturn(readOptions);
+    when(mockGhfs.getVectoredIOSupplier()).thenReturn(() -> vectoredIO);
+    when(mockGcsFs.getGcs()).thenReturn(mockGcs);
+    return readOptions;
+  }
+
+  private static SeekableByteChannel newByteArrayChannel(byte[] data) {
+    return new SeekableByteChannel() {
+      private int position = 0;
+      private boolean open = true;
+
+      @Override
+      public int read(ByteBuffer dst) {
+        if (position >= data.length) {
+          return -1;
+        }
+        int toRead = Math.min(dst.remaining(), data.length - position);
+        dst.put(data, position, toRead);
+        position += toRead;
+        return toRead;
+      }
+
+      @Override
+      public int write(ByteBuffer src) {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public long position() {
+        return position;
+      }
+
+      @Override
+      public SeekableByteChannel position(long newPosition) {
+        position = (int) newPosition;
+        return this;
+      }
+
+      @Override
+      public long size() {
+        return data.length;
+      }
+
+      @Override
+      public SeekableByteChannel truncate(long size) {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public boolean isOpen() {
+        return open;
+      }
+
+      @Override
+      public void close() {
+        open = false;
+      }
+    };
   }
 }

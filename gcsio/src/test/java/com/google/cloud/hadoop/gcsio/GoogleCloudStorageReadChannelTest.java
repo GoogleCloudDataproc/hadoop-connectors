@@ -1116,6 +1116,65 @@ public class GoogleCloudStorageReadChannelTest {
     assertThat(buffer3.array()).isEqualTo(Arrays.copyOfRange(testData, 12, 17));
   }
 
+  @Test
+  public void getGeneration_fastFailDisabled_returnsUnknownUntilFirstRead() throws IOException {
+    byte[] data = {0x01, 0x02, 0x03, 0x04};
+    MockHttpTransport transport =
+        mockTransport(
+            dataResponse(
+                ImmutableMap.of(
+                    CONTENT_LENGTH,
+                    String.valueOf(data.length),
+                    "x-goog-generation",
+                    "7",
+                    "Content-Range",
+                    "0-3/4"),
+                data));
+    Storage storage = new Storage(transport, GsonFactory.getDefaultInstance(), r -> {});
+
+    GoogleCloudStorageReadChannel readChannel =
+        createReadChannel(storage, newLazyReadOptionsBuilder().build());
+
+    assertThat(readChannel.getGeneration()).isEqualTo(UNKNOWN_GENERATION_ID);
+
+    ByteBuffer buffer = ByteBuffer.allocate(data.length);
+    assertThat(readChannel.read(buffer)).isEqualTo(data.length);
+    assertThat(readChannel.getGeneration()).isEqualTo(7L);
+  }
+
+  @Test
+  public void read_fastFailDisabledWithPinnedGeneration_sendsGenerationWithoutMetadataRequest()
+      throws IOException {
+    long generation = 5L;
+    byte[] data = {0x01, 0x02, 0x03, 0x04};
+    MockHttpTransport transport =
+        mockTransport(
+            dataResponse(
+                ImmutableMap.of(
+                    CONTENT_LENGTH,
+                    String.valueOf(data.length),
+                    "x-goog-generation",
+                    String.valueOf(generation),
+                    "Content-Range",
+                    "0-3/4"),
+                data));
+    List<HttpRequest> requests = new ArrayList<>();
+    Storage storage = new Storage(transport, GsonFactory.getDefaultInstance(), requests::add);
+
+    GoogleCloudStorageReadChannel readChannel =
+        createReadChannel(storage, newLazyReadOptionsBuilder().build(), generation);
+
+    assertThat(readChannel.getGeneration()).isEqualTo(generation);
+    assertThat(requests).isEmpty();
+
+    ByteBuffer buffer = ByteBuffer.allocate(data.length);
+    assertThat(readChannel.read(buffer)).isEqualTo(data.length);
+    assertThat(buffer.array()).isEqualTo(data);
+    assertThat(requests).hasSize(1);
+    assertThat(requests.get(0).getRequestMethod() + ":" + requests.get(0).getUrl())
+        .isEqualTo(getMediaRequestString(BUCKET_NAME, OBJECT_NAME, generation));
+  }
+
   private static GoogleCloudStorageReadOptions.Builder newLazyReadOptionsBuilder() {
     return GoogleCloudStorageReadOptions.builder().setFastFailOnNotFoundEnabled(false);
   }

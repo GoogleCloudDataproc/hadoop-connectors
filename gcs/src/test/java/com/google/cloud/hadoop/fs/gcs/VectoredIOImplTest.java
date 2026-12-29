@@ -24,18 +24,23 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.cloud.hadoop.gcsio.FileInfo;
+import com.google.cloud.hadoop.gcsio.GoogleCloudStorage;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystem;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions;
+import com.google.cloud.hadoop.gcsio.GoogleCloudStorageOptions;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageReadChannel;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageReadOptions;
+import com.google.cloud.hadoop.gcsio.StorageResourceId;
 import com.google.cloud.hadoop.util.GcsReadMetricEvent;
 import com.google.cloud.hadoop.util.GoogleCloudStorageEventBus;
 import java.io.EOFException;
@@ -740,5 +745,71 @@ public class VectoredIOImplTest {
             ghfsStorageStatistics.getMax(
                 GhfsStatistic.STREAM_READ_VECTORED_THREAD_WAIT_DURATION.getSymbol()))
         .isAtLeast(0L);
+  }
+
+  @Test
+  public void readVectored_nullFileInfoWithPinnedGeneration_opensPinnedResourceId()
+      throws Exception {
+    long generationId = 42L;
+    GoogleCloudStorageFileSystemOptions fsOptions =
+        GoogleCloudStorageFileSystemOptions.DEFAULT.toBuilder()
+            .setCloudStorageOptions(
+                GoogleCloudStorageOptions.DEFAULT.toBuilder()
+                    .setReadChannelOptions(
+                        GoogleCloudStorageReadOptions.builder()
+                            .setFastFailOnNotFoundEnabled(false)
+                            .build())
+                    .build())
+            .build();
+    GoogleCloudStorageFileSystem mockedGcsFs = mock(GoogleCloudStorageFileSystem.class);
+    GoogleCloudStorage spiedGcs = spy(ghfs.getGcsFs().getGcs());
+    when(mockedGcsFs.getOptions()).thenReturn(fsOptions);
+    when(mockedGcsFs.getGcs()).thenReturn(spiedGcs);
+
+    StorageResourceId baseId =
+        StorageResourceId.fromUriPath(path.toUri(), /* allowEmptyObjectName= */ false);
+    StorageResourceId expectedPinnedId =
+        new StorageResourceId(baseId.getBucketName(), baseId.getObjectName(), generationId);
+
+    List<FileRange> disjointRanges =
+        Arrays.asList(
+            FileRange.createFileRange(/* offset= */ 0, /* length= */ 10),
+            FileRange.createFileRange(
+                /* offset= */ vectoredReadOptions.getMinSeekVectoredReadSize() + 10,
+                /* length= */ 10));
+    vectoredIO.readVectored(
+        disjointRanges,
+        allocate,
+        mockedGcsFs,
+        /* fileInfo= */ null,
+        path.toUri(),
+        generationId,
+        streamStatistics,
+        rangeReadThreadStats);
+    verifyRangeContent(disjointRanges);
+
+    List<FileRange> mergedRanges =
+        Arrays.asList(
+            FileRange.createFileRange(/* offset= */ 0, /* length= */ 10),
+            FileRange.createFileRange(/* offset= */ 15, /* length= */ 10));
+    vectoredIO.readVectored(
+        mergedRanges,
+        allocate,
+        mockedGcsFs,
+        /* fileInfo= */ null,
+        path.toUri(),
+        generationId,
+        streamStatistics,
+        rangeReadThreadStats);
+    verifyRangeContent(mergedRanges);
+
+    ArgumentCaptor<GoogleCloudStorageReadOptions> optionsCaptor =
+        ArgumentCaptor.forClass(GoogleCloudStorageReadOptions.class);
+    verify(spiedGcs, times(3)).open(eq(expectedPinnedId), optionsCaptor.capture());
+    for (GoogleCloudStorageReadOptions options : optionsCaptor.getAllValues()) {
+      assertThat(options.isReadExactRequestedBytesEnabled()).isTrue();
+      assertThat(options.isFastFailOnNotFoundEnabled()).isFalse();
+    }
+    verify(mockedGcsFs, never()).open(eq(path.toUri()), any());
   }
 }

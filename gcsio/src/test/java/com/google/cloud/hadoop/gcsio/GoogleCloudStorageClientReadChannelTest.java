@@ -1489,6 +1489,93 @@ public class GoogleCloudStorageClientReadChannelTest {
     verify(fakeReadChannel, times(0)).close();
   }
 
+  @Test
+  public void getGeneration_fastFailDisabled_returnsUnknownUntilSize() throws Exception {
+    GoogleCloudStorageReadOptions readOptions =
+        DEFAULT_READ_OPTION.toBuilder().setFastFailOnNotFoundEnabled(false).build();
+    Blob mockBlob = mock(Blob.class);
+    when(mockBlob.getSize()).thenReturn((long) OBJECT_SIZE);
+    when(mockBlob.getContentEncoding()).thenReturn("text/plain");
+    when(mockBlob.getGeneration()).thenReturn(7L);
+    when(mockedStorage.get(any(BlobId.class), any())).thenReturn(mockBlob);
+    readChannel =
+        new GoogleCloudStorageClientReadChannel(
+            mockedStorage,
+            RESOURCE_ID,
+            /* itemInfo= */ null,
+            readOptions,
+            GrpcErrorTypeExtractor.INSTANCE,
+            GoogleCloudStorageOptions.DEFAULT.toBuilder().build());
+
+    assertThat(readChannel.getGeneration()).isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
+    assertThat(readChannel.size()).isEqualTo(OBJECT_SIZE);
+    assertThat(readChannel.getGeneration()).isEqualTo(7L);
+  }
+
+  @Test
+  public void getGeneration_fastFailDisabled_returnsGenerationAfterRead() throws Exception {
+    GoogleCloudStorageReadOptions readOptions =
+        DEFAULT_READ_OPTION.toBuilder().setFastFailOnNotFoundEnabled(false).build();
+    BlobInfo mockBlobInfo = mock(BlobInfo.class);
+    when(mockBlobInfo.getSize()).thenReturn((long) OBJECT_SIZE);
+    when(mockBlobInfo.getContentEncoding()).thenReturn("text/plain");
+    when(mockBlobInfo.getGeneration()).thenReturn(9L);
+    when(mockedStorage.reader(any(), any()))
+        .thenReturn(new MockStorageReadChannel(CONTENT, mockBlobInfo));
+    readChannel =
+        new GoogleCloudStorageClientReadChannel(
+            mockedStorage,
+            RESOURCE_ID,
+            /* itemInfo= */ null,
+            readOptions,
+            GrpcErrorTypeExtractor.INSTANCE,
+            GoogleCloudStorageOptions.DEFAULT.toBuilder().build());
+
+    assertThat(readChannel.getGeneration()).isEqualTo(StorageResourceId.UNKNOWN_GENERATION_ID);
+
+    ByteBuffer buffer = ByteBuffer.allocate(10);
+    assertThat(readChannel.read(buffer)).isEqualTo(10);
+    assertThat(readChannel.getGeneration()).isEqualTo(9L);
+    verify(mockedStorage, times(0)).get(any(BlobId.class), any());
+  }
+
+  @Test
+  public void read_fastFailDisabledWithPinnedGeneration_readsPinnedBlobWithoutMetadataGet()
+      throws Exception {
+    long generation = 5L;
+    GoogleCloudStorageReadOptions readOptions =
+        DEFAULT_READ_OPTION.toBuilder().setFastFailOnNotFoundEnabled(false).build();
+    BlobInfo mockBlobInfo = mock(BlobInfo.class);
+    when(mockBlobInfo.getSize()).thenReturn((long) OBJECT_SIZE);
+    when(mockBlobInfo.getContentEncoding()).thenReturn("text/plain");
+    when(mockBlobInfo.getGeneration()).thenReturn(generation);
+    when(mockedStorage.reader(any(), any()))
+        .thenReturn(new MockStorageReadChannel(CONTENT, mockBlobInfo));
+    readChannel =
+        new GoogleCloudStorageClientReadChannel(
+            mockedStorage,
+            new StorageResourceId(V1_BUCKET_NAME, OBJECT_NAME, generation),
+            /* itemInfo= */ null,
+            readOptions,
+            GrpcErrorTypeExtractor.INSTANCE,
+            GoogleCloudStorageOptions.DEFAULT.toBuilder().build());
+
+    assertThat(readChannel.getGeneration()).isEqualTo(generation);
+
+    ByteBuffer buffer = ByteBuffer.allocate(10);
+    assertThat(readChannel.read(buffer)).isEqualTo(10);
+    verifyContent(buffer, 0, 10);
+
+    ArgumentCaptor<BlobId> blobIdCaptor = ArgumentCaptor.forClass(BlobId.class);
+    ArgumentCaptor<BlobSourceOption> optionsCaptor =
+        ArgumentCaptor.forClass(BlobSourceOption.class);
+    verify(mockedStorage).reader(blobIdCaptor.capture(), optionsCaptor.capture());
+    assertThat(blobIdCaptor.getValue())
+        .isEqualTo(BlobId.of(V1_BUCKET_NAME, OBJECT_NAME, generation));
+    assertThat(optionsCaptor.getAllValues()).contains(BlobSourceOption.generationMatch(generation));
+    verify(mockedStorage, times(0)).get(any(BlobId.class), any());
+  }
+
   private void assertLazyReadExactServedBySingleRequest(int position, int length) throws Exception {
     GoogleCloudStorageReadOptions readOptions =
         DEFAULT_READ_OPTION.toBuilder()
