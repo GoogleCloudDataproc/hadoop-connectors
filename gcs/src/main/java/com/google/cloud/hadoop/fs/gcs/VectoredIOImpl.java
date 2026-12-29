@@ -16,6 +16,7 @@
 
 package com.google.cloud.hadoop.fs.gcs;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static org.apache.hadoop.fs.VectoredReadUtils.isOrderedDisjoint;
 import static org.apache.hadoop.fs.VectoredReadUtils.mergeSortedRanges;
 import static org.apache.hadoop.fs.VectoredReadUtils.sliceTo;
@@ -24,6 +25,7 @@ import static org.apache.hadoop.fs.VectoredReadUtils.validateRangeRequest;
 import com.google.cloud.hadoop.gcsio.FileInfo;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystem;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageReadOptions;
+import com.google.cloud.hadoop.gcsio.StorageResourceId;
 import com.google.cloud.hadoop.util.InvocationIdPropagatingExecutorService;
 import com.google.cloud.hadoop.util.IoExceptionHelper;
 import com.google.common.annotations.VisibleForTesting;
@@ -111,8 +113,30 @@ public class VectoredIOImpl implements Closeable {
       GhfsInputStreamStatistics streamStatistics,
       final ConcurrentHashMap<String, Long> rangeReadThreadStats)
       throws IOException {
+    readVectored(
+        ranges,
+        allocate,
+        gcsFs,
+        fileInfo,
+        gcsPath,
+        StorageResourceId.UNKNOWN_GENERATION_ID,
+        streamStatistics,
+        rangeReadThreadStats);
+  }
+
+  void readVectored(
+      List<? extends FileRange> ranges,
+      IntFunction<ByteBuffer> allocate,
+      GoogleCloudStorageFileSystem gcsFs,
+      FileInfo fileInfo,
+      @Nonnull URI gcsPath,
+      long generationId,
+      GhfsInputStreamStatistics streamStatistics,
+      final ConcurrentHashMap<String, Long> rangeReadThreadStats)
+      throws IOException {
     VectoredReadChannel vectoredReadChannel =
-        new VectoredReadChannel(gcsFs, fileInfo, gcsPath, streamStatistics, rangeReadThreadStats);
+        new VectoredReadChannel(
+            gcsFs, fileInfo, gcsPath, generationId, streamStatistics, rangeReadThreadStats);
     vectoredReadChannel.readVectored(ranges, allocate);
   }
 
@@ -127,9 +151,10 @@ public class VectoredIOImpl implements Closeable {
         GoogleCloudStorageFileSystem gcsFs,
         FileInfo fileInfo,
         URI gcsPath,
+        long generationId,
         GhfsInputStreamStatistics streamStatistics,
         final ConcurrentHashMap<String, Long> rangeStatsAccumulator) {
-      this.channelProvider = new ReadChannelProvider(gcsFs, fileInfo, gcsPath);
+      this.channelProvider = new ReadChannelProvider(gcsFs, fileInfo, gcsPath, generationId);
       this.streamStatistics = streamStatistics;
       this.rangeStatsAccumulator = rangeStatsAccumulator;
     }
@@ -417,12 +442,14 @@ public class VectoredIOImpl implements Closeable {
       private final GoogleCloudStorageFileSystem gcsFs;
       private final FileInfo fileInfo;
       private final URI gcsPath;
+      private final long generationId;
 
       public ReadChannelProvider(
-          GoogleCloudStorageFileSystem gcsFS, FileInfo fileInfo, URI gcsPath) {
+          GoogleCloudStorageFileSystem gcsFS, FileInfo fileInfo, URI gcsPath, long generationId) {
         this.gcsFs = gcsFS;
         this.fileInfo = fileInfo;
         this.gcsPath = gcsPath;
+        this.generationId = generationId;
       }
 
       public SeekableByteChannel getReadChannel() throws IOException {
@@ -430,6 +457,16 @@ public class VectoredIOImpl implements Closeable {
             channelReadOptions(gcsFs.getOptions().getCloudStorageOptions().getReadChannelOptions());
         if (fileInfo != null) {
           return gcsFs.open(fileInfo, options);
+        }
+        if (generationId > 0) {
+          StorageResourceId resourceId =
+              StorageResourceId.fromUriPath(gcsPath, /* allowEmptyObjectName= */ false);
+          checkArgument(
+              !resourceId.isDirectory(), "Cannot open a directory for reading: %s", gcsPath);
+          StorageResourceId pinnedResourceId =
+              new StorageResourceId(
+                  resourceId.getBucketName(), resourceId.getObjectName(), generationId);
+          return gcsFs.getGcs().open(pinnedResourceId, options);
         }
         return gcsFs.open(gcsPath, options);
       }

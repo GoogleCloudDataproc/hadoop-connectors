@@ -58,7 +58,7 @@ import javax.annotation.Nullable;
 
 /** Provides seekable read access to GCS via java-storage library. */
 @VisibleForTesting
-class GoogleCloudStorageClientReadChannel implements SeekableByteChannel {
+class GoogleCloudStorageClientReadChannel implements GenerationPinnedSeekableByteChannel {
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
@@ -227,6 +227,11 @@ class GoogleCloudStorageClientReadChannel implements SeekableByteChannel {
       fetchMetadata();
     }
     return objectSize;
+  }
+
+  @Override
+  public long getGeneration() {
+    return resourceId.getGenerationId();
   }
 
   @Override

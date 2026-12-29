@@ -61,7 +61,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /** Provides seekable read access to GCS. */
-public class GoogleCloudStorageReadChannel implements SeekableByteChannel {
+public class GoogleCloudStorageReadChannel implements GenerationPinnedSeekableByteChannel {
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
@@ -667,9 +667,14 @@ public class GoogleCloudStorageReadChannel implements SeekableByteChannel {
     return size;
   }
 
+  @Override
+  public long getGeneration() {
+    return resourceId.getGenerationId();
+  }
+
   @VisibleForTesting
   long generation() {
-    return resourceId.getGenerationId();
+    return getGeneration();
   }
 
   /** Sets size of this channel to the given value. */

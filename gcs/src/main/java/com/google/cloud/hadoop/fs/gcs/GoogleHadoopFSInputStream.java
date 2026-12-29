@@ -31,6 +31,7 @@ import com.google.cloud.gcs.analyticscore.client.GcsItemInfo;
 import com.google.cloud.gcs.analyticscore.client.GcsObjectRange;
 import com.google.cloud.gcs.analyticscore.core.GoogleCloudStorageInputStream;
 import com.google.cloud.hadoop.gcsio.FileInfo;
+import com.google.cloud.hadoop.gcsio.GenerationPinnedSeekableByteChannel;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystem;
 import com.google.cloud.hadoop.gcsio.GoogleCloudStorageFileSystemOptions;
 import com.google.cloud.hadoop.gcsio.ReadVectoredSeekableByteChannel;
@@ -368,11 +369,40 @@ class GoogleHadoopFSInputStream extends FSInputStream implements IOStatisticsSou
   private void readVectoredDefault(
       List<? extends FileRange> ranges, IntFunction<ByteBuffer> allocate) throws IOException {
     long startTimeNs = System.nanoTime();
+    long generationId =
+        fileInfo != null ? StorageResourceId.UNKNOWN_GENERATION_ID : resolveGeneration();
     vectoredIOSupplier
         .get()
         .readVectored(
-            ranges, allocate, gcsFs, fileInfo, gcsPath, streamStatistics, rangeReadThreadStats);
+            ranges,
+            allocate,
+            gcsFs,
+            fileInfo,
+            gcsPath,
+            generationId,
+            streamStatistics,
+            rangeReadThreadStats);
     statistics.incrementReadOps(1);
+  }
+
+  private synchronized long resolveGeneration() throws IOException {
+    checkNotClosed();
+    if (!(channel instanceof GenerationPinnedSeekableByteChannel)) {
+      return StorageResourceId.UNKNOWN_GENERATION_ID;
+    }
+    GenerationPinnedSeekableByteChannel pinnedChannel =
+        (GenerationPinnedSeekableByteChannel) channel;
+    long generation = pinnedChannel.getGeneration();
+    if (generation > 0) {
+      return generation;
+    }
+    channel.size();
+    generation = pinnedChannel.getGeneration();
+    if (generation <= 0) {
+      throw new IOException(
+          String.format("Failed to resolve a valid generation (%d) for '%s'", generation, gcsPath));
+    }
+    return generation;
   }
 
   @Override
