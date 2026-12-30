@@ -554,8 +554,14 @@ public class GoogleCloudStorageFileSystemImpl implements GoogleCloudStorageFileS
       return;
     }
 
-    // In case path is a bucket we just attempt to create it without additional checks
     if (resourceId.isBucket()) {
+
+      // No action required if the bucket already exists.
+      if (gcs.getItemInfo(resourceId).exists()) {
+        return;
+      }
+
+      // If the bucket doesn't exist, attempt to create it without additional checks
       try {
         gcs.createBucket(resourceId.getBucketName());
       } catch (FileAlreadyExistsException e) {

@@ -1125,6 +1125,9 @@ public abstract class HadoopFileSystemTestBase extends GoogleCloudStorageFileSys
   // -----------------------------------------------------------------
 
   @Override
+  public void testMkdirsExistingBucketWithoutCreatePermission() {}
+
+  @Override
   public void testGetFileInfos() {}
 
   @Override

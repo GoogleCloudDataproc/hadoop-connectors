@@ -41,6 +41,7 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.channels.WritableByteChannel;
+import java.nio.file.AccessDeniedException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -857,6 +858,36 @@ public class GoogleCloudStorageFileSystemIntegrationTest {
             return new MethodOutcome(MethodOutcome.Type.THROWS_EXCEPTION, IOException.class);
           }
         });
+  }
+
+  @Test
+  public void testMkdirsExistingBucketWithoutCreatePermission() throws Exception {
+    GoogleCloudStorage storageWithoutCreatePermission =
+        new ForwardingGoogleCloudStorage(gcs) {
+          @Override
+          public void createBucket(String bucketName, CreateBucketOptions options)
+              throws IOException {
+            throw new AccessDeniedException(bucketName);
+          }
+
+          @Override
+          public void close() {
+            // The shared storage client is closed by test teardown.
+          }
+        };
+    GoogleCloudStorageFileSystem restrictedFs =
+        new GoogleCloudStorageFileSystemImpl(storageWithoutCreatePermission, gcsfs.getOptions());
+    try {
+      for (URI bucketPath :
+          ImmutableList.of(
+              gcsiHelper.getPath(sharedBucketName1, null),
+              URI.create("gs://" + sharedBucketName1 + "/"))) {
+        restrictedFs.mkdirs(bucketPath);
+        assertThat(restrictedFs.exists(bucketPath)).isTrue();
+      }
+    } finally {
+      restrictedFs.close();
+    }
   }
 
   /** Validates mkdirs(). */
